@@ -1,0 +1,11 @@
+<policies>
+  <!-- Intentionally omits <base /> to trigger inheritance check -->
+  <inbound>
+    <set-header name="X-Workspace" exists-action="override">
+      <value>payments</value>
+    </set-header>
+  </inbound>
+  <backend><forward-request /></backend>
+  <outbound />
+  <on-error />
+</policies>

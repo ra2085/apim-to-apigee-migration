@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "displayName": "Starter",
+    "description": "Starter product for Orders API.",
+    "subscriptionRequired": true,
+    "approvalRequired": false,
+    "state": "published"
+  }
+}

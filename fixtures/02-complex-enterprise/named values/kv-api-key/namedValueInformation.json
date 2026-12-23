@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "displayName": "kv-api-key",
+    "secret": true,
+    "keyVault": {
+      "secretIdentifier": "https://demo-kv.vault.azure.net/secrets/downstream-api-key"
+    }
+  }
+}

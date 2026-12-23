@@ -1,0 +1,13 @@
+# Prevent local agent tools from reading secret or generated files.
+# Note: ignore files are convenience guardrails, not a security boundary.
+.env
+.env.*
+secrets/
+*.pem
+*.pfx
+*.p12
+*.key
+out/
+build/
+*.tfstate
+*.tfstate.*

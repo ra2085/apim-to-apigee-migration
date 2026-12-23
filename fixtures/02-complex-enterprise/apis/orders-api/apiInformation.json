@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "displayName": "Orders Lowercase",
+    "path": "orders",
+    "apiType": "http",
+    "isCurrent": true,
+    "subscriptionRequired": false
+  }
+}

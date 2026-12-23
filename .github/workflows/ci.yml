@@ -1,0 +1,125 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  go-test-and-build:
+    name: Go Test, Vet, Build, and Fixture E2E
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        run: |
+          UNFMT="$(gofmt -l .)"
+          if [ -n "$UNFMT" ]; then
+            echo "Unformatted Go files:"
+            echo "$UNFMT"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit tests
+        run: go test -race -count=1 ./...
+
+      - name: Build static Linux binary
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/apim2apigee ./cmd/apim2apigee
+
+      - name: Run offline fixture end-to-end check
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          ./bin/apim2apigee extract --from-apiops fixtures/01-standard-rest --out "$TMP_DIR/inv1"
+          ./bin/apim2apigee assess --inventory "$TMP_DIR/inv1/inventory.json" --out "$TMP_DIR/rep1"
+          grep -q "NOT VALIDATED AGAINST LIVE AZURE APIM" "$TMP_DIR/rep1/report.md"
+          if grep -rq "ZmFrZS10ZXN0LWtleS0wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=" "$TMP_DIR/inv1"; then
+            echo "ERROR: planted fake secret leaked into extracted inventory"
+            exit 1
+          fi
+          ./bin/apim2apigee scaffold --inventory "$TMP_DIR/inv1/inventory.json" --assessment "$TMP_DIR/rep1/assessment.json" --out "$TMP_DIR/proxies1"
+          ./bin/apim2apigee validate --dir "$TMP_DIR/proxies1" --offline
+          ./bin/apim2apigee extract --from-apiops fixtures/02-complex-enterprise --out "$TMP_DIR/inv2"
+          ./bin/apim2apigee assess --inventory "$TMP_DIR/inv2/inventory.json" --out "$TMP_DIR/rep2"
+          ./bin/apim2apigee scaffold --inventory "$TMP_DIR/inv2/inventory.json" --assessment "$TMP_DIR/rep2/assessment.json" --out "$TMP_DIR/proxies2"
+          ./bin/apim2apigee validate --dir "$TMP_DIR/proxies2" --offline
+          rm -rf "$TMP_DIR"
+
+  hygiene-and-secrets:
+    name: Hygiene and Secret Scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run public hygiene check
+        run: ./scripts/check-public-hygiene.sh
+
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  terraform-validate:
+    name: Terraform Format and Validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.12.2"
+          terraform_wrapper: false
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive examples/
+
+      - name: Validate poc-quickstart
+        working-directory: examples/poc-quickstart
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate

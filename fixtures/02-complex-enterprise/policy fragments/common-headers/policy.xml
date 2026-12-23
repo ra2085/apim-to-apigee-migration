@@ -1,0 +1,5 @@
+<fragment>
+  <set-header name="X-Fragment-Applied" exists-action="override">
+    <value>true</value>
+  </set-header>
+</fragment>

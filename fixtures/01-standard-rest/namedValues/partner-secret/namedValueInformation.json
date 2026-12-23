@@ -1,0 +1,6 @@
+{
+  "properties": {
+    "displayName": "partner-secret",
+    "secret": true
+  }
+}

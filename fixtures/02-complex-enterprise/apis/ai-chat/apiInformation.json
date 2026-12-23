@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "displayName": "AI Chat API",
+    "description": "Synthetic LLM endpoint with rawxml C#, Liquid, and token limits.",
+    "path": "ai/chat",
+    "serviceUrl": "https://llm-backend.example.com",
+    "apiType": "http",
+    "apiVersion": "v2",
+    "apiVersionSetId": "ai-vs",
+    "apiRevision": "3",
+    "isCurrent": true,
+    "subscriptionRequired": true
+  }
+}

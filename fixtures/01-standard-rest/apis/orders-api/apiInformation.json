@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "displayName": "Orders API",
+    "description": "Synthetic REST API for managing customer orders.",
+    "path": "v1/orders",
+    "serviceUrl": "https://orders-backend.example.com",
+    "apiType": "http",
+    "protocols": ["https"],
+    "apiRevision": "1",
+    "isCurrent": true,
+    "subscriptionRequired": true,
+    "subscriptionKeyParameterNames": {
+      "header": "Ocp-Apim-Subscription-Key",
+      "query": "subscription-key"
+    }
+  }
+}

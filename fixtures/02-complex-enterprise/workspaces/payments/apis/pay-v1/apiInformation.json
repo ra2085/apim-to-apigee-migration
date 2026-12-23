@@ -1,0 +1,10 @@
+{
+  "properties": {
+    "displayName": "Payments v1",
+    "path": "payments/v1",
+    "serviceUrl": "https://payments.example.com",
+    "apiType": "http",
+    "isCurrent": true,
+    "subscriptionRequired": true
+  }
+}

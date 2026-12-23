@@ -1,0 +1,21 @@
+<policies>
+  <inbound>
+    <base />
+    <include-fragment fragment-id="common-headers" />
+    <llm-token-limit tokens-per-minute="10000" counter-key="@(context.Subscription.Id)" />
+    <choose>
+      <when condition="@(context.Request.Body.As<JObject>()["model"] != null && (int)context.Variables["tier"] < 2)">
+        <set-body template="liquid">{% for m in body.messages %}{{ m.content }}{% endfor %}</set-body>
+      </when>
+    </choose>
+    <send-request mode="new" response-variable-name="enrich" timeout="10">
+      <set-url>https://enrich.example.com/lookup</set-url>
+      <set-method>GET</set-method>
+    </send-request>
+  </inbound>
+  <backend>
+    <forward-request buffer-response="false" />
+  </backend>
+  <outbound><base /></outbound>
+  <on-error><base /></on-error>
+</policies>

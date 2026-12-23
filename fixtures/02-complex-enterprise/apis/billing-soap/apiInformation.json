@@ -1,0 +1,12 @@
+{
+  "properties": {
+    "displayName": "Billing SOAP-to-REST API",
+    "path": "billing",
+    "serviceUrl": "https://billing-soap.example.com/service.asmx",
+    "apiType": "soap",
+    "apiRevision": "2",
+    "isCurrent": true,
+    "isSoapToRest": true,
+    "subscriptionRequired": true
+  }
+}

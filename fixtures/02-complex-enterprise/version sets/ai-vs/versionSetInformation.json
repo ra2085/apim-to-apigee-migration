@@ -1,0 +1,7 @@
+{
+  "properties": {
+    "displayName": "AI Chat Version Set",
+    "versioningScheme": "Header",
+    "versionHeaderName": "Api-Version"
+  }
+}

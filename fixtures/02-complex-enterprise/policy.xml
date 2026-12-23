@@ -1,0 +1,10 @@
+<policies>
+  <inbound>
+    <set-header name="X-Corp-Gateway" exists-action="override">
+      <value>apim-enterprise-demo</value>
+    </set-header>
+  </inbound>
+  <backend><forward-request timeout="120" /></backend>
+  <outbound />
+  <on-error />
+</policies>

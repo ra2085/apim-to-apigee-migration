@@ -1,0 +1,29 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Orders API",
+    "version": "1.0.0",
+    "description": "Synthetic OpenAPI 3.0 specification."
+  },
+  "servers": [
+    { "url": "https://demo-apim.example.com/v1/orders" }
+  ],
+  "paths": {
+    "/items": {
+      "get": {
+        "operationId": "listOrders",
+        "summary": "List orders",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": { "orderId": "sample-should-be-stripped" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

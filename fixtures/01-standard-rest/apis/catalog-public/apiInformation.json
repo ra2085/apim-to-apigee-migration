@@ -1,0 +1,13 @@
+{
+  "properties": {
+    "displayName": "Public Catalog API",
+    "description": "Read-only public catalog protected by JWT only.",
+    "path": "v1/catalog",
+    "serviceUrl": "https://catalog-backend.example.com",
+    "apiType": "http",
+    "protocols": ["https"],
+    "apiRevision": "1",
+    "isCurrent": true,
+    "subscriptionRequired": false
+  }
+}

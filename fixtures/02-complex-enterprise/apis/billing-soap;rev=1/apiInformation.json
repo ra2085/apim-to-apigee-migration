@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "displayName": "Billing SOAP-to-REST API (old revision)",
+    "path": "billing",
+    "apiType": "soap",
+    "apiRevision": "1",
+    "isCurrent": false
+  }
+}

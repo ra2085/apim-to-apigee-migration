@@ -1,0 +1,37 @@
+# Built binaries and generated outputs
+/apim2apigee
+/bin/
+/dist/
+/out/
+/build/
+*.zip
+coverage.out
+
+# Secrets and local environment files
+.env
+.env.*
+secrets/
+*.pem
+*.pfx
+*.p12
+*.key
+*.crt
+*.cer
+
+# Terraform state and local variable files
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+override.tf
+override.tf.json
+.terraform.lock.hcl
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

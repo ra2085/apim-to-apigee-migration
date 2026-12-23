@@ -1,0 +1,10 @@
+{
+  "properties": {
+    "displayName": "Edge Telemetry API",
+    "path": "edge/telemetry",
+    "apiType": "http",
+    "isCurrent": true,
+    "selfHostedOnly": true,
+    "subscriptionRequired": true
+  }
+}

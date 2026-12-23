@@ -1,0 +1,7 @@
+{
+  "properties": {
+    "scope": "/workspaces/payments/apis/pay-v1",
+    "state": "active",
+    "customKeyHint": "invalid-chars"
+  }
+}

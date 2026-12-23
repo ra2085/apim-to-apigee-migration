@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "displayName": "Orders Mixed Case",
+    "path": "Orders",
+    "apiType": "http",
+    "isCurrent": true,
+    "subscriptionRequired": false
+  }
+}

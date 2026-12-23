@@ -1,0 +1,5 @@
+project_id        = "your-apigee-poc-project"
+apihub_project_id = "your-apihub-host-project"
+region            = "us-central1"
+billing_type      = "EVALUATION"
+hostnames         = ["poc.example.com"]

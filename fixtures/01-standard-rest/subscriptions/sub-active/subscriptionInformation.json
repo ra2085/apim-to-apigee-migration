@@ -1,0 +1,7 @@
+{
+  "properties": {
+    "scope": "/products/starter",
+    "state": "active",
+    "ownerId": "/users/1001"
+  }
+}

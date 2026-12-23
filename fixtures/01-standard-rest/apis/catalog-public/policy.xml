@@ -1,0 +1,11 @@
+<policies>
+  <inbound>
+    <base />
+    <validate-jwt header-name="Authorization">
+      <openid-config url="https://login.microsoftonline.com/common/discovery/v2.0/keys" />
+    </validate-jwt>
+  </inbound>
+  <backend><base /></backend>
+  <outbound><base /></outbound>
+  <on-error><base /></on-error>
+</policies>

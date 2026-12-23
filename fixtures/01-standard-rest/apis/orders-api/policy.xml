@@ -1,0 +1,52 @@
+<policies>
+  <inbound>
+    <base />
+    <cors allow-credentials="false">
+      <allowed-origins>
+        <origin>https://app.example.com</origin>
+      </allowed-origins>
+      <allowed-methods>
+        <method>GET</method>
+        <method>POST</method>
+      </allowed-methods>
+      <allowed-headers>
+        <header>Authorization</header>
+        <header>Content-Type</header>
+        <header>Ocp-Apim-Subscription-Key</header>
+      </allowed-headers>
+    </cors>
+    <validate-jwt header-name="Authorization" failed-validation-httpcode="401">
+      <openid-config url="https://login.microsoftonline.com/common/discovery/v2.0/keys" />
+      <audiences>
+        <audience>api://orders.example.com</audience>
+      </audiences>
+      <issuers>
+        <issuer>https://sts.windows.net/00000000-0000-0000-0000-000000000000/</issuer>
+      </issuers>
+    </validate-jwt>
+    <rate-limit-by-key calls="100" renewal-period="60" counter-key="@(context.Subscription.Id)" />
+    <ip-filter action="allow">
+      <address-range from="198.51.100.1" to="198.51.100.254" />
+    </ip-filter>
+    <!-- Planted synthetic fake credentials to verify structural + regex redaction -->
+    <set-header name="Authorization" exists-action="override">
+      <value>Bearer fake-token-for-redaction-test-1234567890</value>
+    </set-header>
+    <set-header name="X-Storage-Sample" exists-action="override">
+      <value>DefaultEndpointsProtocol=https;AccountName=fake;AccountKey=ZmFrZS10ZXN0LWtleS0wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=</value>
+    </set-header>
+    <set-header name="X-Env" exists-action="override">
+      <value>{{env-name}}</value>
+    </set-header>
+    <rewrite-uri template="/internal/orders" copy-unmatched-params="true" />
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>

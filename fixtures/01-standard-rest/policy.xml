@@ -1,0 +1,12 @@
+<policies>
+  <inbound>
+    <set-header name="X-Gateway" exists-action="override">
+      <value>apim-demo</value>
+    </set-header>
+  </inbound>
+  <backend>
+    <forward-request timeout="60" fail-on-error-status-code="false" />
+  </backend>
+  <outbound />
+  <on-error />
+</policies>

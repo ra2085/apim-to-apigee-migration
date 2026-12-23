@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions name="BillingService" targetNamespace="https://billing-soap.example.com/wsdl" xmlns="http://schemas.xmlsoap.org/wsdl/" />
