@@ -67,6 +67,7 @@ To see how the report flags complex APIs (custom C# policies, templates, SOAP, w
 ## Guides and Templates
 
 - [Quickstart](docs/quickstart.md): offline exports, live read-only Azure scans, API hub sync, validation, and secret transfer.
+- [AI-Assisted Quickstart](docs/ai-quickstart.md): assistant setup (Antigravity CLI, Gemini CLI, Claude Code, Cursor, Codex), sample prompts, and safety boundaries.
 - [Networking, Cutover, and Tenancy](docs/networking-and-tenancy.md): external and internal traffic patterns, Shared VPC, gradual cutover, and org sizing.
 - [Security and Subscription Keys](docs/security-and-keys.md): keeping or rotating consumer keys, secret separation, and least-privilege roles.
 - [Policy Coverage and Migration Waves](docs/policy-matrix.md): which APIM policies translate directly, which need review, and how to split Wave 1 from modernization.

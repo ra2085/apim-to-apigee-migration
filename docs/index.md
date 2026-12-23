@@ -9,6 +9,7 @@ A practical migration toolkit, Terraform starter set, and agent skills pack for 
 
 <div class="apigee-hero-actions">
   <a class="apigee-btn-primary" href="quickstart/">Get Started</a>
+  <a class="apigee-btn-secondary" href="ai-quickstart/">AI-Assisted Quickstart</a>
   <a class="apigee-btn-secondary" href="https://github.com/ra2085/apim-to-apigee-migration">View on GitHub</a>
 </div>
 
@@ -70,7 +71,7 @@ flowchart LR
 - **Planning a production network?** Review [Networking, Cutover, and Tenancy](networking-and-tenancy.md) and the 3-step [Production Shared VPC example](https://github.com/ra2085/apim-to-apigee-migration/tree/main/examples/prod-shared-vpc).
 - **Reviewing security and keys?** Read [Security and Subscription Keys](security-and-keys.md) before importing any live consumer key.
 - **Preparing your team for Day 2?** Inspect [Day-2 Operations](day2-operations.md), the [starter target repo](https://github.com/ra2085/apim-to-apigee-migration/tree/main/examples/target-repo), and the [planning templates](https://github.com/ra2085/apim-to-apigee-migration/tree/main/templates).
-- **Using an AI coding assistant?** The repository includes portable skills in `.agents/skills/` for network Terraform, assessment, policy translation, and cutover runbooks.
+- **Using an AI coding assistant?** Follow the [AI-Assisted Quickstart](ai-quickstart.md) for setup steps and copy-pasteable prompts covering all four skills in `.agents/skills/`.
 
 ---
 

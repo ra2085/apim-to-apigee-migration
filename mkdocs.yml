@@ -93,6 +93,7 @@ nav:
   - Home:
       - Overview: index.md
       - Quickstart: quickstart.md
+  - AI Quickstart: ai-quickstart.md
   - Migration Guides:
       - Networking, Cutover & Tenancy: networking-and-tenancy.md
       - Security & Subscription Keys: security-and-keys.md
