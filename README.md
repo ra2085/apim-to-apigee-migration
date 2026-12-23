@@ -1,49 +1,50 @@
-# Azure APIM to Apigee X Migration Toolkit (`apim2apigee`)
+# <img src="docs/img/Apigee-512-color.png" alt="Apigee Logo" width="40" style="vertical-align: middle; margin-right: 8px;" /> Azure APIM to Apigee X
 
-> **Experimental Repository (Apache 2.0):** This is an experimental personal repository under `ra2085`, not an official Google product, provided as-is with no SLA or support commitment. Interfaces may change without notice. Review all generated Terraform and proxy files before deploying to production.
+[![Documentation](https://img.shields.io/badge/docs-GitHub_Pages-blue.svg)](https://ra2085.github.io/apim-to-apigee-migration/)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-A dependency-free, single-binary Go CLI, Terraform starter example, and portable Agent Skills pack for assessing, cataloging, and migrating APIs from Azure API Management (APIM) to Apigee X with Apigee API hub always in the loop.
+Plan, test, and run a migration from Azure API Management (APIM) to Apigee X without rewriting every API at once or breaking existing clients.
 
-## Verification Matrix
+Read the full guides at **[https://ra2085.github.io/apim-to-apigee-migration/](https://ra2085.github.io/apim-to-apigee-migration/)**.
 
-| Surface | Current Test Coverage | Notes |
-| :--- | :--- | :--- |
-| Go CLI (`extract`, `assess`, `hub sync`, `scaffold`, `validate`, `secrets-sync`) | Automated unit tests (`httptest`) + offline fixture checks | Pure Go standard library, zero external Go module dependencies |
-| Apigee X + API hub Terraform (`poc-quickstart`, `prod-shared-vpc`) | Validated against official docs & CI `terraform validate` | Test in a dedicated POC project before production use |
-| Azure APIM extraction | Static offline fixtures + `httptest` + public Microsoft docs | **Not yet validated against a live Azure APIM tenant**; offline reports are watermarked |
-| Tier 4 C#, networking, cutover | Manual review required | Scaffolding only; customer owns production validation |
+---
 
-Found a mismatch against a real Azure APIM export? Open an issue using the [live APIM discrepancy template](.github/ISSUE_TEMPLATE/live-apim-discrepancy.md) with **redacted** payloads only.
+## What You Get
 
-## Why This Exists
+| Goal | How This Toolkit Helps |
+| :--- | :--- |
+| **Keep clients running** | Keep existing subscription keys during cutover, or issue replacement keys upfront, without sending secrets to Git or AI tools. |
+| **See every API on day one** | Register your APIM catalog in Apigee API hub (core tier is free) to track ownership, specs, and migration waves in one place. |
+| **Know effort before moving** | Scan a read-only export to flag policy gaps, metering impact, and capacity limits that affect your actual APIs. |
+| **Stand up Apigee X cleanly** | Start with ready-to-run Terraform templates for a POC or production Shared VPC, plus an interactive network-sizing skill. |
+| **Move in small waves** | Generate ready-to-deploy Apigee proxy bundles and shift traffic one API or path at a time. |
+| **Drop the migration tool later** | Hand off to a starter GitOps repo built on standard Apigee tooling (`gcloud` and `apigeecli`) with GitHub Actions or Azure DevOps. |
 
-Migrating from Azure APIM to Apigee X spans two distinct concerns: **inventory and governance** (which APIs exist, how complex they are, and what is moving in which wave) and **safe translation** (keeping secrets out of Git and AI prompts, generating clean Native Apigee XML, and retiring the migration tool once cutover finishes).
+---
 
-**Why API hub is always included:** Core Apigee API hub is free. Registering your APIM APIs on day one gives teams a single catalog for discovery, migration tracking, and specification governance while APIs transition across gateways.
+## How the Migration Works
 
-## Start Here: 4-Step Journey
+1. **Provision the foundation.** Set up Apigee X with Private Service Connect (no VPC peering needed unless you use VPC Service Controls) and Apigee API hub using [examples/poc-quickstart/](examples/poc-quickstart/) or [examples/prod-shared-vpc/](examples/prod-shared-vpc/).
+2. **Inventory and catalog.** Export read-only APIM metadata (from a live instance or an offline `Azure/apiops` export) with secrets removed automatically, then register those APIs in API hub.
+3. **Assess and generate.** Review the migration report for complexity, cost, and warnings triggered by your APIs. Generate ready-to-deploy proxy bundles and shared flows, then refine complex policies with the included AI agent skills.
+4. **Validate, transfer keys, and cut over.** Run offline and server-side checks, move subscription keys and secret values directly from Azure to Apigee in an isolated runner, shift traffic gradually, and move ongoing updates into [examples/target-repo/](examples/target-repo/).
 
-1. **Provision** Apigee X (Private Service Connect, no VPC peering CIDR ranges required unless using VPC-SC) and API hub using [examples/poc-quickstart/](examples/poc-quickstart/) (POC), [examples/prod-shared-vpc/](examples/prod-shared-vpc/) (3-step production Shared VPC), or the `apim-network-tf` skill (Q&A or `network-snapshot.yaml`).
-2. **Extract & catalog in API hub** (secrets and user emails are scrubbed automatically before saving):
-   - From a live Azure APIM instance (read-only metadata only), or
-   - From an offline `Azure/apiops` / `Azure/apiops-cli` export folder.
-3. **Assess & scaffold** Native Apigee XML bundles (`apiproxy/` and `sharedflowbundle/`). `assess` surfaces **only** the warnings triggered by your actual export.
-4. **Validate, deploy & cut over** (transferring secret named values and subscription keys in an isolated runner via `secrets-sync`), then switch your team onto [examples/target-repo/](examples/target-repo/) using standard Apigee tooling (no ongoing dependency on `apim2apigee`).
+---
 
-## Zero-Azure Quickstart
+## Try It Without Azure
 
-Try the full offline workflow without an Azure subscription using the bundled synthetic fixtures:
+Run the full offline flow against the bundled sample APIs. You only need Go 1.24 or later.
 
 ```bash
 go build -o bin/apim2apigee ./cmd/apim2apigee
 
-# 1. Extract and scrub a synthetic offline APIM export
+# 1. Read the sample APIM export and strip secrets
 ./bin/apim2apigee extract --from-apiops fixtures/01-standard-rest --out out/inv
 
-# 2. Assess complexity (Tier 1-4), metering, and capacity limits
+# 2. Generate the complexity, metering, and readiness report
 ./bin/apim2apigee assess --inventory out/inv/inventory.json --out out/report
 
-# 3. Preview API hub registration (pass --execute with real --project/--location to push)
+# 3. Preview API hub registration (dry-run; no cloud calls made)
 ./bin/apim2apigee hub sync \
   --inventory out/inv/inventory.json \
   --assessment out/report/assessment.json \
@@ -51,7 +52,7 @@ go build -o bin/apim2apigee ./cmd/apim2apigee
   --location us-central1 \
   --dry-run
 
-# 4. Scaffold Native Apigee XML proxies and run offline validation
+# 4. Generate Apigee proxy bundles and validate them locally
 ./bin/apim2apigee scaffold \
   --inventory out/inv/inventory.json \
   --assessment out/report/assessment.json \
@@ -59,26 +60,25 @@ go build -o bin/apim2apigee ./cmd/apim2apigee
 ./bin/apim2apigee validate --dir out/proxies --offline
 ```
 
-Repeat with `fixtures/02-complex-enterprise` to inspect C# `rawxml` parsing, Liquid templates, SOAP-to-REST, workspaces, `<base/>` omission, basepath case-collision detection, and invalid custom key flagging.
+To see how the report flags complex APIs (custom C# policies, templates, SOAP, workspaces, and naming collisions), run the same commands with `fixtures/02-complex-enterprise`.
 
-## Key Terms (Plain Language)
+---
 
-| Term | Meaning |
-| :--- | :--- |
-| **Metadata export** | Read-only APIM configuration exported with secrets scrubbed and user contact data omitted (safe for Git and AI assistants). |
-| **Secrets manifest** | Metadata-only list (`secrets-manifest.json`) pointing to where secrets live in Azure; contains zero secret values. |
-| **Environment group** | Hostname-to-environment routing group in Apigee (external and internal hostnames use separate groups). |
-| **PSC networking** | Non-VPC-peered Apigee X (`disable_vpc_peering = true`): connects via Private Service Connect without `/22` CIDR reservations. |
-| **Masked KVM** | Encrypted Apigee key-value store with write-only values on read (`maskedValues: true`). |
-| **Deployed proxy unit** | One deployed proxy or shared flow revision in one environment in one region (used for Apigee capacity and billing). |
+## Guides and Templates
 
-## Documentation
+- [Quickstart](docs/quickstart.md): offline exports, live read-only Azure scans, API hub sync, validation, and secret transfer.
+- [Networking, Cutover, and Tenancy](docs/networking-and-tenancy.md): external and internal traffic patterns, Shared VPC, gradual cutover, and org sizing.
+- [Security and Subscription Keys](docs/security-and-keys.md): keeping or rotating consumer keys, secret separation, and least-privilege roles.
+- [Policy Coverage and Migration Waves](docs/policy-matrix.md): which APIM policies translate directly, which need review, and how to split Wave 1 from modernization.
+- [Day-2 Operations](docs/day2-operations.md): target repository layout, CI/CD pipelines, monitoring, and team ownership after cutover.
+- [Technical Reference](docs/reference/technical-details.md): verification status, bundle format and YAML options, API hub internals, and sizing formulas.
+- [Edge Cases](docs/reference/edge-cases.md) and [Live Calibration Checklist](docs/reference/live-calibration-checklist.md).
+- [Planning Templates](templates/): architecture decision record, cutover runbook, and key-rotation notice.
 
-- [Quickstart (Offline, Live ARM & API hub)](docs/quickstart.md)
-- [Policy Mapping Matrix & Output Format](docs/policy-matrix.md)
-- [Networking, Terraform, Cutover & Tenancy](docs/networking-and-tenancy.md)
-- [Security, Secret Separation & Subscription Keys](docs/security-and-keys.md)
-- [Day-2 Operations & Maintainability](docs/day2-operations.md)
-- [Production Reference & Edge Cases](docs/reference/edge-cases.md)
-- [Live Azure APIM Calibration Checklist](docs/reference/live-calibration-checklist.md)
-- [ADR, Cutover Runbook & Key-Rotation Templates](templates/)
+---
+
+## Status and License
+
+This is an experimental personal repository under `ra2085`, licensed under [Apache 2.0](LICENSE). It is not an official Google product and comes with no SLA or support commitment.
+
+It has been verified against automated unit tests, sample offline exports, and `terraform validate`. It has **not yet been validated against a live Azure APIM tenant**, and reports generated from offline exports carry a watermark until live validation is complete. Review all generated Terraform and proxy files before deploying to production, and report any mismatch using the [live APIM discrepancy template](.github/ISSUE_TEMPLATE/live-apim-discrepancy.md) with redacted payloads only.

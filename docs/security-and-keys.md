@@ -1,61 +1,77 @@
-# Security, Secret Separation & Subscription Keys
+# Security and Subscription Keys
 
-## Two-Step Secret Separation
+**Can you keep your existing Azure APIM subscription keys?** Yes. You can either keep existing keys so clients do not change during cutover, or issue replacement keys upfront to keep old raw keys out of Cloud Audit Logs.
 
-1. **Metadata export (`extract`, Phase 1A):** Read-only metadata identity (no `:listSecrets` or `:listValue`). Runs structural AST redaction over sensitive policy attributes/elements (`authentication-basic`, `Authorization`, `*key*`, `*secret*`, `*token*`, `*password*`, `*sas*`, `*sig*`, `cookie`, JWT signing keys, backend credentials) plus a residual regex guard, strips OpenAPI JSON `example`/`examples`, and omits user emails/names. Pair with external `gitleaks` in CI.
-2. **Direct secret transfer (`secrets-sync`):** Runs in an isolated ephemeral runner with short-lived OIDC/WIF credentials (zero static keys, zero Git access, zero LLM access, zero plaintext disk writes, zero CLI flag credentials). Streams secret named values, developers, and subscription keys directly over HTTPS into Apigee REST. (Key Vault-backed secrets and certificate/keystore sync are deferred to Phase 2.)
+## Key-Migration Modes
 
-## Four Isolated, Time-Bounded (JIT) Identities
+| Mode | Client Change | Raw Key in Audit Logs (400 Days) | Extra Proxy Work | Best Fit |
+| :--- | :--- | :--- | :--- | :--- |
+| **`preserve`** | None | Yes (all key writes) | None | POCs (test keys) or migrations where clients cannot change upfront. |
+| **`rotate-pre`** | Required | No | None | Teams that can update clients early; required for `master`, leaked, or colliding keys. |
 
-- **Azure Metadata Reader:** Custom role with `Microsoft.ApiManagement/service/read` and `service/*/read` only (no `*/listSecrets/action`, `*/listValue/action`, or `users/keys/read`).
-- **Azure Secrets Reader (JIT):** Custom role with only required `listSecrets`/`listValue` actions (including workspace variants) plus `Key Vault Secrets User` on targeted vaults; no write/delete.
-- **GCP Config Writer:** Proxies, shared flows, deployments, `apiproducts`, `targetservers`, `appgroups`, `keystores.create`, `references`, `maskconfigs`, `secretmanager.secrets.create` (shell only).
-- **GCP Secrets Writer (JIT, write-only):** `developers.{create,get,update}`, `developerapps.{create,get}`, `appkeys.{create,manage,delete}`, `keyvaluemaps.{create,get}`, `keyvaluemapentries.{create,update}`, `keystorealiases.create`, `roles/secretmanager.secretVersionAdder`. Withhold `keyvaluemapentries.{get,list}`, `keyvaluemaps.{update,delete}`, and `secretmanager.versions.access`. Add an IAM Deny Policy blocking `apigee.keyvaluemaps.update` except break-glass.
+- **`preserve` mode** creates each existing key alongside a new backup key (`K_new`) so you can retire old keys on your own schedule. Pass `--single-key` if you do not want the backup key. It requires `--ack-audit-log-exposure` after completing the pre-flight check below.
+- **Hashed-key option (planned):** A future opt-in shared flow pattern will store salted HMAC-SHA256 hashes instead of raw keys for regulated teams that prohibit raw keys in audit logs and cannot update clients upfront. This is not yet included in the CLI.
 
-## Impossible to Export from Azure APIM
+### Audit-Log Check Before Importing Live Keys
 
-Re-issue, rebuild, or re-consent the following (they cannot be exported):
+When Apigee creates, updates, binds, revokes, or deletes a consumer key, it writes a Cloud Audit Log entry (`cloudaudit.googleapis.com/activity`) that includes the key in the resource path (`keys/{key}`).
 
-- Private keys of directly uploaded PFX certificates (client/backend and custom-domain `Custom` certs).
-- Private keys of APIM `Managed` TLS certificates (replace with Google-managed certs using Certificate Manager DNS authorization).
-- Key Vault-backed certificates with `exportable: false`.
-- APIM built-in developer portal user passwords and password hashes.
-- Credential Manager (`authorizations`) stored OAuth 2.0 access/refresh tokens and end-user consents.
-- APIM Backup/Restore blobs (opaque, 30-day TTL, restorable only to APIM).
+- These Admin Activity logs go to the project's `_Required` bucket for **400 days**. They cannot be disabled, shortened, deleted, or excluded.
+- Anyone with `roles/viewer`, `roles/editor`, `roles/owner`, or `roles/logging.viewer` on the Apigee project can read them.
+- You **can** exclude those events from `_Default` and custom sinks (SIEM, BigQuery, Cloud Storage) by filtering on `protoPayload.methodName`.
 
-## Subscription Keys & Cloud Audit Logs
+See [Apigee audit logging](https://cloud.google.com/apigee/docs/api-platform/debug/audit-logging), [Importing existing keys](https://cloud.google.com/apigee/docs/api-platform/publish/import-existing-consumer-keys-and-secrets), and [Cloud Logging routing](https://cloud.google.com/logging/docs/routing/overview) for details.
 
-Apigee key-management write APIs (`POST .../keys` and `POST .../keys/{key}` for create, product binding, revoke, update, **and delete**) generate **Admin Activity** audit logs (`cloudaudit.googleapis.com/activity`) containing the target resource path (`keys/{key}`) and audited request/response fields. See [Apigee audit logging](https://cloud.google.com/apigee/docs/api-platform/debug/audit-logging), [Importing existing keys](https://cloud.google.com/apigee/docs/api-platform/publish/import-existing-consumer-keys-and-secrets), and [Cloud Logging routing](https://cloud.google.com/logging/docs/routing/overview).
-
-- Admin Activity logs always route to the originating project's `_Required` bucket for **400 days** and cannot be disabled, shortened, deleted, or excluded (even by intercepting org/folder sinks). They are readable by `roles/viewer`, `roles/editor`, `roles/owner`, and `roles/logging.viewer`.
-- `_Default` and custom org/folder/project sinks (SIEM, BigQuery, GCS) **can** add exclusion filters on `protoPayload.methodName` to avoid exporting keys downstream.
-- Field-Level ACLs (`logging.fields.access`) can restrict `protoPayload` leaf fields, but are incompatible with Log Analytics, ignored by linked BigQuery datasets, and hide `resourceName` across all Admin Activity logs in the bucket.
-
-### Org-Admin Pre-Flight Checklist (Run Before Importing Live Keys)
+Run this check before calling `secrets-sync --execute` with `--key-mode preserve`:
 
 ```bash
-# Inspect custom sinks on the project, parent folder, and organization
+# Check where logs are exported at the project and organization levels
 gcloud logging sinks list --project=YOUR_APIGEE_PROJECT
 gcloud logging sinks list --organization=YOUR_ORG_ID
 
-# Inspect principals holding viewer / logging.viewer roles on the Apigee project
+# Check who can read Admin Activity logs on the Apigee project
 gcloud projects get-iam-policy YOUR_APIGEE_PROJECT \
   --flatten="bindings[].members" \
   --filter="bindings.role:(roles/viewer OR roles/editor OR roles/owner OR roles/logging.viewer)" \
   --format="table(bindings.role,bindings.members)"
 ```
 
-### Key-Migration Modes
+## Two-Step Secret Separation
 
-| Mode | Upfront Client Change | Raw `K` in `_Required` (400d) | Extra Proxy Complexity | Target Use |
-| :--- | :--- | :--- | :--- | :--- |
-| **`preserve`** *(keeps `K_new` for optional dual-key rotation; optional `--single-key`; requires `--ack-audit-log-exposure`)* | None | Yes (create, bind, delete) | None | POC (synthetic/test keys only) and prod where upfront client changes are rejected (retire `K` on your schedule so the 400-day log only holds dead keys). |
-| **`rotate-pre`** | Required | No | None | Preferred when upfront client change is feasible; **mandatory** for `master`, leaked, and colliding keys. |
-| **`preserve-hashed`** *(Phase 2 reference pattern)* | None | No (only `h1_<64-hex>`) | High | Opt-in SharedFlow for regulated orgs banning raw keys in logs. Stores `h1_<64-hex>` via `hmacSha256(private.pepper,private.raw_key,'utf-8','hex')` with a `key_format=hmac-sha256-v1` replay guard so reading the hash from logs cannot authenticate as a raw key. Back up `pepper` in Secret Manager. |
+Migration keeps configuration and secrets on separate paths so credentials never enter Git repositories, assessment reports, or AI prompts.
 
-### Special-Case Keys & Runtime Secrets
+1. **Metadata export (`extract`):** Uses a read-only identity with no secret-read permissions. It removes sensitive headers, query parameters, passwords, tokens, keys, OpenAPI JSON examples, and developer emails/names before saving. Run `gitleaks` in CI as a second guard.
+2. **Direct secret transfer (`secrets-sync`):** Runs in an isolated, ephemeral runner with short-lived OIDC/WIF credentials and no Git or AI access. It streams secret named values, developers, and subscription keys directly over HTTPS from Azure to Apigee without writing plaintext values to disk.
 
-- Allowed syntax: `^[A-Za-z0-9_-]{1,2048}$`, org-wide unique, max **10 keys/app**. Map **1 APIM subscription = 1 Apigee App** and key `Quota` on an immutable custom app attribute (`apim_subscription_id`), not `client_id` (avoids 2x to 3x quota) and not `developer.app.id`.
-- Newly created keys always start `approved`. For `suspended` subscriptions, revoke via `POST .../keys/{key}?action=revoke` with `Content-Type: application/octet-stream` and an empty body **before** attaching API Products.
-- KVM `maskedValues` defaults to `false` and is reversible; any proxy in a shared environment can read any env/org KVM at runtime. Use **proxy-scoped** KVMs for single-API secrets (inherits Space IAM) and dedicated environments for isolated shared secrets.
-- Configure environment `debugmask` for `Ocp-Apim-Subscription-Key`, `Authorization`, `subscription-key`, and any custom key header/query param before routing traffic.
+*Current scope:* Azure Key Vault-backed secrets and certificate/keystore sync are not yet implemented in `secrets-sync` (planned for a later release).
+
+## Four Isolated Roles
+
+Use separate, short-lived identities for reading metadata, writing config, reading secrets, and writing secrets:
+
+| Role | Access |
+| :--- | :--- |
+| **Azure Metadata Reader** | `Microsoft.ApiManagement/service/read` and `service/*/read` only (no `listSecrets` or `listValue`). |
+| **Azure Secrets Reader (JIT)** | Only required `listSecrets` and `listValue` actions (plus `Key Vault Secrets User` when needed). No write or delete. |
+| **GCP Config Writer** | Proxies, shared flows, deployments, API products, target servers, app groups, empty keystores, references, debug masks, and empty Secret Manager shells. |
+| **GCP Secrets Writer (JIT, write-only)** | Create/update developers, apps, keys, KVM entries, keystore aliases, and Secret Manager versions. Withhold entry-read and KVM-update/delete permissions; block `apigee.keyvaluemaps.update` with an IAM Deny Policy except break-glass. |
+
+## Items Azure APIM Cannot Export
+
+Azure APIM does not allow exporting the following items, so plan to re-issue or recreate them in Apigee:
+
+- Private keys of uploaded PFX certificates (backend, client, and custom-domain certificates).
+- Private keys of APIM-managed TLS certificates (replace with Google-managed certificates using Certificate Manager DNS authorization).
+- Key Vault-backed certificates marked `exportable: false`.
+- Built-in developer portal user passwords and password hashes.
+- Credential Manager OAuth 2.0 tokens and end-user consents.
+- APIM backup/restore blobs (opaque format, 30-day TTL, restorable only to APIM).
+
+## Special-Case Keys and Runtime Secrets
+
+<a id="special-case-keys"></a>
+
+- **Key format and mapping:** Keys must match `^[A-Za-z0-9_-]{1,2048}$`, be unique across the Apigee org, and stay within 10 keys per app. Map one APIM subscription to one Apigee App, and key `Quota` on an immutable `apim_subscription_id` attribute so dual keys do not double a caller's quota.
+- **Suspended subscriptions:** New Apigee keys start `approved`. `secrets-sync` revokes suspended keys (`POST .../keys/{key}?action=revoke` with `Content-Type: application/octet-stream` and an empty body) before attaching API Products.
+- **Masked KVMs:** Apigee KVM `maskedValues` defaults to `false`, and any proxy in a shared environment can read environment-scoped KVMs. Use proxy-scoped KVMs for single-API secrets, or dedicated environments when teams need isolated shared secrets.
+- **Debug masking:** Configure environment `debugmask` rules for `Ocp-Apim-Subscription-Key`, `Authorization`, `subscription-key`, and any custom key header or query parameter before routing live traffic.

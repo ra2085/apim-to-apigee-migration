@@ -2,7 +2,7 @@
 
 This repository was developed against public Microsoft documentation, static offline fixtures, and `httptest.Server` unit tests. Before removing the offline-only label in `README.md` or promoting past experimental POCs, validate **at least one** real Azure APIM tenant export using the checks below.
 
-**Never commit or attach unredacted customer exports, secrets, SAS URLs, emails, or tenant IDs.** Report discrepancies using [live-apim-discrepancy.md](../../.github/ISSUE_TEMPLATE/live-apim-discrepancy.md).
+**Never commit or attach unredacted customer exports, secrets, SAS URLs, emails, or tenant IDs.** Report discrepancies using [live-apim-discrepancy.md](https://github.com/ra2085/apim-to-apigee-migration/blob/main/.github/ISSUE_TEMPLATE/live-apim-discrepancy.md).
 
 ## 1. Read-Only Extraction (`extract`)
 

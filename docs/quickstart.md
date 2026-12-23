@@ -1,41 +1,76 @@
 # Quickstart
 
+Follow this guide to test the CLI on sample data, scan an Azure APIM instance, register APIs in Apigee API hub, generate proxy bundles, and transfer secrets safely.
+
 ## Prerequisites
 
-- Go 1.24+ (to build from source; no external Go dependencies are downloaded).
-- Optional for live Azure extraction: Azure CLI (`az login`) or `AZURE_ACCESS_TOKEN` with a **read-only metadata** role (no `listSecrets` or `listValue`).
-- Optional for API hub sync and server-side validation: Google Cloud CLI (`gcloud auth application-default login`) or `GOOGLE_OAUTH_ACCESS_TOKEN`.
-- Optional for CI/local secret scanning: `gitleaks`.
-- Optional for infrastructure provisioning: Terraform `>= 1.12.2`.
+- **Go 1.24 or later** to build the `apim2apigee` binary from source (no external Go modules required).
+- **For live Azure scans (optional):** Azure CLI (`az login`) or `AZURE_ACCESS_TOKEN` using a read-only metadata role without secret-read permissions.
+- **For API hub sync and server-side validation (optional):** Google Cloud CLI (`gcloud auth application-default login`) or `GOOGLE_OAUTH_ACCESS_TOKEN`.
+- **For secret scanning (optional):** `gitleaks`.
+- **For provisioning Terraform (optional):** Terraform 1.12.2 or later.
 
-## Option A: Offline Export (`apiops` / `apiops-cli`)
-
-`extract` accepts both legacy `Azure/apiops` (space-separated folders such as `named values/`, `policy fragments/`, `version sets/`) and `Azure/apiops-cli` (camelCase folders such as `namedValues/`, `policyFragments/`, `versionSets/`).
+Build the CLI once from the repository root:
 
 ```bash
-apim2apigee extract --from-apiops ./path/to/export --service my-apim --out out/inv
+go build -o bin/apim2apigee ./cmd/apim2apigee
 ```
 
-Reports produced from offline exports are watermarked `NOT VALIDATED AGAINST LIVE AZURE APIM`.
+## 1. Export APIM Metadata
 
-## Option B: Live Azure APIM (Read-Only ARM REST)
+The `extract` command collects read-only configuration and policies. It scrubs sensitive values and omits developer contact data before writing output, and it never calls Azure secret-read endpoints.
 
-`extract` queries Azure ARM (`api-version=2024-05-01`) requesting `?format=xml` for policies and explicitly enumerating `/workspaces/{ws}/...`. It **never** calls `:listSecrets` or `:listValue`.
+=== "Sample Export (No Azure)"
+
+    Run against the bundled sample APIs (or `fixtures/02-complex-enterprise` for advanced patterns):
+
+    ```bash
+    ./bin/apim2apigee extract \
+      --from-apiops fixtures/01-standard-rest \
+      --out out/inv
+    ```
+
+=== "Offline APIOps Folder"
+
+    Point at an existing `Azure/apiops` or `Azure/apiops-cli` export folder (both naming styles are supported):
+
+    ```bash
+    ./bin/apim2apigee extract \
+      --from-apiops ./path/to/export \
+      --service my-apim \
+      --out out/inv
+    ```
+
+=== "Live Azure APIM"
+
+    Read directly from Azure ARM with a read-only metadata identity:
+
+    ```bash
+    ./bin/apim2apigee extract \
+      --subscription 00000000-0000-0000-0000-000000000000 \
+      --resource-group my-rg \
+      --service my-apim \
+      --out out/inv
+    ```
+
+Reports generated from offline exports include the watermark `NOT VALIDATED AGAINST LIVE AZURE APIM`.
+
+## 2. Assess Readiness and Effort
 
 ```bash
-apim2apigee extract \
-  --subscription 00000000-0000-0000-0000-000000000000 \
-  --resource-group my-rg \
-  --service my-apim \
-  --out out/inv
+./bin/apim2apigee assess \
+  --inventory out/inv/inventory.json \
+  --out out/report
 ```
 
-## Register in Apigee API hub
+This creates `out/report/report.md` and `out/report/assessment.json`. The report groups APIs into complexity tiers (1-4), flags metering and limit impacts, and shows only the warnings triggered by your export.
 
-`hub sync` defaults to `--dry-run`. Pass `--execute` to create the custom `USER_OWNED` plugin (`apim2apigee`), plugin instance, and `API`-scoped migration attributes, then push one API per `:collectApiData` call (raw specs over 7 MiB are skipped with a warning to stay within API hub's 10 MB limit after base64 expansion). When running against a live ARM inventory, `hub sync` automatically checks `ListPluginInstances` for an existing `system-azure-apim` instance matching the same Azure service and switches to `--enrich-only` (PATCHing `API`-scoped `migration-*` attributes only). Pass `--enrich-only` explicitly, `--tenant-id` to disambiguate, or `--no-detect-system-plugin` to skip detection.
+## 3. Register APIs in Apigee API hub
+
+`hub sync` previews changes by default (`--dry-run`). Pass `--execute` to register APIs and attach migration tracking tags in API hub.
 
 ```bash
-apim2apigee hub sync \
+./bin/apim2apigee hub sync \
   --inventory out/inv/inventory.json \
   --assessment out/report/assessment.json \
   --project my-apihub-host-project \
@@ -43,57 +78,70 @@ apim2apigee hub sync \
   --execute
 ```
 
-For Data Residency (DRZ) or regional-endpoint deployments, pass explicit endpoints:
+When scanning a live Azure APIM instance, `hub sync` automatically checks whether you already run the built-in Azure APIM plugin for that service. If it finds one, it switches to `--enrich-only` and adds migration tags without creating duplicate API records.
 
-- `--apihub-endpoint https://apihub.<region>.rep.googleapis.com` (check supported regional endpoints in the [API hub docs](https://docs.cloud.google.com/apigee/docs/apihub/regional-endpoints)).
+For Data Residency (DRZ) or regional-endpoint setups, pass explicit endpoints:
+
+- `--apihub-endpoint https://apihub.<region>.rep.googleapis.com` (see [API hub regional endpoints](https://docs.cloud.google.com/apigee/docs/apihub/regional-endpoints)).
 - `--apigee-endpoint https://<location>-apigee.googleapis.com` on `validate`.
 
-Note: API hub does not support creating plugin instances when DRZ is enabled on the Apigee organization. Use `--no-hub` only as an escape hatch for offline CI or unsupported strict-in-transit DRZ regions.
+See [Technical Details](reference/technical-details.md) for API hub plugin behavior, the 7 MiB spec upload guard, and override flags (`--enrich-only`, `--tenant-id`, `--no-detect-system-plugin`, `--no-hub`).
 
-## Assess, Scaffold & Validate
+## 4. Generate and Validate Proxy Bundles
 
 ```bash
-apim2apigee assess --inventory out/inv/inventory.json --out out/report
-apim2apigee scaffold --inventory out/inv/inventory.json --assessment out/report/assessment.json --out out/proxies
+./bin/apim2apigee scaffold \
+  --inventory out/inv/inventory.json \
+  --assessment out/report/assessment.json \
+  --out out/proxies
 
-# Offline XML/AST checks
-apim2apigee validate --dir out/proxies --offline
+# Local structural and policy checks
+./bin/apim2apigee validate --dir out/proxies --offline
 
-# Server-side validation against Apigee X (does not import a persistent revision)
-apim2apigee validate --dir out/proxies --org my-apigee-org
+# Server-side check against Apigee X (does not save a deployed revision)
+./bin/apim2apigee validate --dir out/proxies --org my-apigee-org
 ```
 
-Pass `--strict` to `validate` to treat pending `TODO(apim2apigee)` markers and unresolved `{{...}}` placeholders as errors (exit code `3`).
+Pass `--strict` to `validate` to treat unfinished `TODO(apim2apigee)` markers and unresolved `{{...}}` placeholders as errors (exit code `3`).
 
-## Transfer Secret Named Values & Subscription Keys (`secrets-sync`)
+## 5. Transfer Secrets and Subscription Keys
 
-Run `secrets-sync` **only** from an ephemeral, isolated runner (zero Git checkout, zero AI agent access, zero plaintext disk writes, short-lived OIDC/WIF tokens). It requires an explicit `--key-mode` (`preserve` or `rotate-pre`).
+Run `secrets-sync` only from an isolated, ephemeral runner with short-lived OIDC/WIF credentials. Keep it out of Git checkouts and AI agent sessions. It requires an explicit `--key-mode` (`preserve` or `rotate-pre`).
+
+Review [Security and Subscription Keys](security-and-keys.md) before using `preserve` mode on live keys.
 
 ```bash
-# Print the org-admin gcloud audit-log checklist first when using preserve mode
-apim2apigee secrets-sync --print-preflight --org my-apigee-org
+# Print the audit-log pre-flight checklist before running preserve mode
+./bin/apim2apigee secrets-sync --print-preflight --org my-apigee-org
 
-# Dry-run (never calls :listValue or :listSecrets)
-apim2apigee secrets-sync \
+# Preview without reading secret values from Azure
+./bin/apim2apigee secrets-sync \
   --subscription 00000000-0000-0000-0000-000000000000 \
-  --resource-group my-rg --service my-apim \
-  --org my-apigee-org --env prod \
-  --key-mode preserve --dry-run
+  --resource-group my-rg \
+  --service my-apim \
+  --org my-apigee-org \
+  --env prod \
+  --key-mode preserve \
+  --dry-run
 
-# Execute (add --ack-audit-log-exposure after completing the checklist; add --single-key to delete K_new)
-apim2apigee secrets-sync \
+# Transfer values (add --single-key to remove the extra rotation key)
+./bin/apim2apigee secrets-sync \
   --subscription 00000000-0000-0000-0000-000000000000 \
-  --resource-group my-rg --service my-apim \
-  --org my-apigee-org --env prod \
-  --key-mode preserve --ack-audit-log-exposure --execute
+  --resource-group my-rg \
+  --service my-apim \
+  --org my-apigee-org \
+  --env prod \
+  --key-mode preserve \
+  --ack-audit-log-exposure \
+  --execute
 ```
 
 ## Exit Codes
 
 | Code | Meaning |
-| :- | :--- |
+| :--- | :--- |
 | `0` | Success |
 | `1` | Runtime, I/O, or API error |
 | `2` | CLI usage or input error |
-| `3` | Blocking validation finding (or insecure CORS without waiver) |
+| `3` | Blocking validation finding (or unsafe CORS without waiver) |
 | `4` | Governance gate failure |

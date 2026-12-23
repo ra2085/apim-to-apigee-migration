@@ -1,49 +1,94 @@
-# Networking, Terraform, Cutover & Tenancy
+# Networking, Cutover, and Tenancy
 
-## The 3-Leg Composable Networking Model
+**One Apigee X organization can serve all four traffic directions at once** (external-to-external, external-to-internal, internal-to-external, and internal-to-internal). You do not need a separate Apigee org for each APIM instance or for internal versus external APIs.
 
-**One Apigee X organization** can serve all four traffic quadrants simultaneously. Separate external and internal exposure using distinct **Environment Groups** (distinct hostnames) and enforce explicit host-rule allowlists on the External Load Balancer URL map so internal hostnames cannot be reached externally.
+## Simple Traffic Architecture
 
-```text
-  External Caller --> [1A External ALB + PSC NEG] --\                     /--> [3A Public / Static NAT IP] --> Public Backend
-                                                     +--> [2 Apigee X] --+---> [3B PSC Endpoint + ILB]     --> GCP Private Backend
-  Internal Caller --> [1B Internal ALB + PSC NEG] --/     (2A PSC / 2B)   \--> [3C PSC + Hybrid NEG + VPN] --> Azure/On-Prem Backend
+Separate public and private exposure with distinct **Environment Groups** (distinct hostnames) and explicit host-rule allowlists on your external load balancer so internal hostnames cannot be reached from the internet.
+
+```mermaid
+flowchart LR
+    EXT[External Caller] --> XLB[External HTTPS ALB<br/>+ Cloud Armor]
+    INT[Internal Caller] --> ILB[Internal HTTPS ALB]
+    XLB --> APG[Apigee X<br/>Private Service Connect]
+    ILB --> APG
+    APG --> PUB[Public Backend<br/>Direct or Static NAT IP]
+    APG --> GCP[Private GCP Backend<br/>PSC + Internal LB]
+    APG --> AZ[Azure / On-Prem Backend<br/>PSC + Hybrid NEG + VPN]
 ```
 
-- **Leg 1 (Northbound):** `1A External` (Global External ALB + PSC NEG + Cloud Armor; Regional External ALB + self-managed cert for DRZ); `1B Internal` (Regional or Cross-Region Internal ALB + PSC NEG + self-managed cert + `REGIONAL_MANAGED_PROXY` subnet); `1C Direct PSC` (L4 only, no WAF/mTLS/URL map; block on mTLS environments).
-- **Leg 2 (Core + VPC + API hub):** `2A Non-peered` (**default**, `disable_vpc_peering = true`, zero `/22` CIDR ranges); `2B Peered` (**required when VPC-SC is enabled on the Apigee project**; `/22` + `/28` per instance, container sizing `/20` to `/16`, export custom routes + Cloud NAT / Secure Web Proxy for Entra ID JWKS because VPC-SC blocks public internet egress); `2C API hub` (always provisioned).
-- **Leg 3 (Southbound):** `3A Public` (direct egress or static Apigee NAT IPs); `3B Internal GCP` (PSC Endpoint Attachment -> Producer Service Attachment -> Producer ILB + Apigee DNS peering zone); `3C Internal Azure/On-Prem` (same PSC chain -> Regional ILB or Regional Internal Proxy NLB for TLS passthrough/mTLS -> **Hybrid Connectivity NEG** `NON_GCP_PRIVATE_IP_PORT` -> Cloud Router **global dynamic routing** -> HA VPN / Cross-Cloud Interconnect).
-
-| Quadrant | Leg 1 | Leg 3 | Env Group | Key Caveats |
+| Traffic Pattern | Northbound Entry | Southbound Target | Environment Group | Key Note |
 | :--- | :--- | :--- | :--- | :--- |
-| **External -> External** | `1A` | `3A` | `ext-*` | Add static NAT IP if Azure backend uses IP allowlisting. |
-| **External -> Internal** | `1A` | `3B` or `3C` | `ext-*` | WAF + URL-map host allowlist; `roles/dns.peer` on Shared VPC host project. |
-| **Internal -> External** | `1B` / `1C` | `3A` | `int-*` | Under VPC-SC (`2B`), route internet via Cloud NAT / Secure Web Proxy. |
-| **Internal -> Internal** | `1B` / `1C` | `3B` or `3C` | `int-*` | Same-region Hybrid NEG + LB + VPN/Interconnect; advertise proxy-only subnet CIDR. |
+| **External to External** | Global or Regional External ALB | Public egress or static NAT IP | `ext-*` | Add static NAT IPs if the backend uses IP allowlists. |
+| **External to Internal** | External ALB + Cloud Armor | PSC to GCP or Hybrid NEG to Azure | `ext-*` | Enforce URL-map host allowlist on the external ALB. |
+| **Internal to External** | Internal ALB (or direct PSC) | Public egress (or Cloud NAT under VPC-SC) | `int-*` | Use VPC-peered Apigee if VPC-SC protects the Apigee project. |
+| **Internal to Internal** | Internal ALB (or direct PSC) | PSC to GCP or Hybrid NEG to Azure | `int-*` | Keep Hybrid NEG, LB, and VPN/Interconnect in the same region. |
 
-### Critical Networking Rules
+- **Default core setup (non-peered):** Uses Private Service Connect (`disable_vpc_peering = true`) with no `/22` or `/28` CIDR reservations.
+- **When you need VPC Service Controls:** Use a VPC-peered Apigee X org (`/22` plus `/28` per instance) and route internet egress (such as Entra ID JWKS lookups) through Cloud NAT or Secure Web Proxy.
+- **Direct PSC callers:** Layer 4 only, with no WAF, mTLS termination, or URL map. Avoid it on environments that require those controls.
 
-- **Terraform modules:** `apigee/terraform-modules` was archived January 5, 2026. Compose thin root HCL over pinned `GoogleCloudPlatform/cloud-foundation-fabric` (`v61.0.0`, see [examples/poc-quickstart/](../examples/poc-quickstart/)). Do not fork modules.
-- **Feb 23, 2027 VPC-SC + PSC enforcement:** Applies bidirectionally to cross-project `instances.create/patch` (`consumer_accept_list`) and `endpointAttachments.create` (even when Apigee is non-peered) whenever either project is in a perimeter restricting `apigee.googleapis.com`.
-- **Shared VPC `ACCEPT_MANUAL` ordering:** Allowlist Apigee's tenant `apigeeProjectId` (ending in `-tp`), point `google_apigee_dns_zone` to the host project, enable `--allow-global-access` on the producer forwarding rule **before** creating the endpoint attachment, and split production applies into 3 ordered steps (`01-host-base` -> `02-apigee` -> `03-host-ingress`) to break circular dependencies.
-- **mTLS:** Cloud LB mTLS (`ServerTLSPolicy` + `TrustConfig`) rejects self-signed client certificates.
-- **Static NAT IP sizing:** `S = ceil((150 + T) * B)`, `N = max(4096 * E, ceil((512 / 75) * R)) + 6144`, `I = ceil(max(S, N) / 64512)` (e.g., 1,000 TPS at 0.1s to one Azure IP requires `I = 3` static NAT IPs).
-- **Timeout chain:** Cloud LB Backend Service `timeoutSec` defaults to **30s** (silently defeats raising Apigee `io.timeout.millis` from 55s to 300s). Always set `LB timeoutSec` > Apigee `api.timeout` / `io.timeout.millis`.
+## Terraform Starters
 
-## Single-Hostname Strangler-Fig Cutover
+Two starter configurations build on pinned `GoogleCloudPlatform/cloud-foundation-fabric` (`v61.0.0`) modules (no forked modules):
 
-DNS is path-blind and cached by resolvers; it cannot shift one API at a time on `api.company.com`. Prefer:
+- **[POC Quickstart](https://github.com/ra2085/apim-to-apigee-migration/tree/main/examples/poc-quickstart):** Single-step non-peered Apigee X organization and Apigee API hub for evaluation.
+- **[Production Shared VPC](https://github.com/ra2085/apim-to-apigee-migration/tree/main/examples/prod-shared-vpc):** Three ordered steps (`01-host-base`, `02-apigee`, `03-host-ingress`) separating Shared VPC subnets, Apigee X plus dedicated API hub, and load balancers with Cloud Armor.
 
-1. **Existing L7 edge router** (Azure Front Door, Cloudflare, Akamai, App Gateway): per-path weighted routing; preserve `Host`.
-2. **Cloud XLB-in-front strangler:** Flip `api.company.com` once to Apigee's XLB; route migrated coarse path prefixes to the PSC NEG and default `/*` to APIM's `*.azure-api.net` (avoids double Apigee call billing on unmigrated APIs).
-3. **APIM-in-front strangler:** Zero Day-1 DNS flip; forward migrated APIs via `<set-backend-service>` to Apigee and bypass duplicate APIM auth/quota policies.
-4. **Split hostname:** New hostname for cooperating internal clients or planned major versions.
+You can also run the `apim-network-tf` skill (interactive Q&A or a `network-snapshot.yaml` file) to adapt the Terraform to your existing network.
 
-Co-locate GCP and Azure regions during transition and model **double egress** (Azure -> GCP -> client). For APIM self-hosted gateways or countries without an Apigee X runtime region, evaluate **Apigee Hybrid** (Enterprise / Enterprise Plus).
+### Key Networking Guardrails
+
+- **Timeouts:** Cloud Load Balancing backend services default to **30 seconds**, while Apigee targets default to **55 seconds**. Set the load balancer timeout higher than Apigee's timeout (the production starter defaults to **75 seconds**).
+- **VPC-SC and PSC enforcement (February 23, 2027):** Starting on that date, bidirectional VPC-SC checks apply to cross-project PSC connections whenever either project restricts `apigee.googleapis.com`, even for non-peered Apigee orgs.
+- **Shared VPC private backends:** When using `ACCEPT_MANUAL` PSC attachments, allowlist Apigee's tenant project ID (`apigee_tenant_project_id`, ending in `-tp`), not your customer GCP project ID. Enable `--allow-global-access` on the producer forwarding rule before creating the endpoint attachment.
+- **Client certificates (mTLS):** Cloud Load Balancing mTLS (`ServerTLSPolicy` and `TrustConfig`) rejects self-signed client certificates.
+- **Azure/on-premises backends:** Connect PSC through a regional internal load balancer and Hybrid Connectivity NEG (`NON_GCP_PRIVATE_IP_PORT`) with Cloud Router global dynamic routing over HA VPN or Cross-Cloud Interconnect.
+
+Static NAT IP sizing formulas are in [Technical Details](reference/technical-details.md).
+
+## Gradual Cutover on One Hostname
+
+DNS changes are cached and apply to an entire hostname, so DNS alone cannot move one API at a time on `api.company.com`. Pick one of these four patterns:
+
+1. **Existing edge router (recommended when available):** Use Azure Front Door, Cloudflare, Akamai, or Application Gateway for per-path weighted routing while preserving the `Host` header.
+2. **Cloud External LB in front:** Move `api.company.com` once to Apigee's external load balancer. Route migrated path prefixes to Apigee and send `/*` back to `*.azure-api.net` so unmigrated APIs are not double-billed in Apigee.
+3. **APIM in front:** Skip the day-one DNS flip. Forward migrated APIs from APIM to Apigee and disable duplicate auth or quota policies in APIM.
+4. **New hostname:** Use a separate hostname for cooperating internal clients or planned major API versions.
+
+During transition, place Apigee and Azure APIM in nearby regions and account for cross-cloud egress (Azure to GCP to client). For APIM self-hosted gateways or countries without an Apigee X runtime region, evaluate **Apigee Hybrid** (Enterprise or Enterprise Plus).
 
 ## Tenancy and Limits
 
-- **Organizations cost `$0`** (1:1 with a GCP project). Fixed cost is driven by **`Environment x Region`** (PAYG at 730 hr/mo: `Base` `~$365/mo` [Standard only, no Shared Flows/Products, 50 QPS, 20 PDUs, max 5/org], `Intermediate` `~$1,460/mo` [100 QPS, 50 PDUs, max 5/org], `Comprehensive` `~$3,431/mo` [autoscaled, multi-region, 100 PDUs incl., up to 85/org]; Subscription 2024 Std/Ent/Ent Plus: 3/6/12 active envs/region, 250/500/1,500 PDUs).
-- **Example (30 APIM instances: 10 BUs x 3 envs, 2-region prod, 730 hr/mo):** 1:1 env (40 units: 5 Base + 5 Int + 10 Comp nonprod + 20 Comp prod) is `~$112,055/mo` fixed (`+$15,330/mo` if Base envs need Shared Flows/Products), vs. consolidated `nonprod` + `prod` orgs with 4 units (2 Int + 2 Comp) at `~$9,782/mo` before calls and networking.
-- **Default model (T4 + T3):** Separate `nonprod` and `prod` orgs, plus dedicated orgs only for hard stops (DRZ, VPC-SC, CMEK, strict B2B/M&A consumer isolation, project-level billing chargeback, analytics region, billing model, or hard caps). Use **Apigee Spaces** (max **20/org**, vs. 30 APIM Premium workspaces) for team RBAC on proxies, shared flows, API products, and proxy-scoped KVMs. Carve out dedicated environments (T2) when teams need conflicting Flow Hooks, isolated env KVMs, or separate SLA tiers.
-- **Key limits:** 85 envs/org, 85 env groups, 100 hostnames/env group, 10 instances/org, 6,000 PDUs/instance, 150 Shared Flows/env (75 in PAYG docs), 10 ProxyEndpoints/proxy, 200 flows/proxy, 250 retained revisions/proxy, 10 keys/app, 1,000 PSC endpoint attachments/org, 10 integrated portals (none with DRZ).
+**Apigee organizations cost $0** (one per GCP project). Fixed cost comes from **Environment x Region**.
+
+Consolidating APIM instances into shared Apigee organizations typically reduces fixed cost sharply compared to a 1:1 mapping:
+
+- **Default setup:** One `nonprod` org and one `prod` org. Use **Apigee Spaces** (up to 20 per org, compared to 30 APIM Premium workspaces) for team RBAC over proxies, shared flows, API products, and proxy-scoped KVMs.
+- **When to add an environment:** Conflicting Flow Hooks, isolated environment KVMs, or separate SLA tiers.
+- **When to add an organization:** Hard boundaries such as Data Residency, VPC-SC, CMEK, strict B2B/M&A consumer isolation, project-level chargeback, analytics region, billing model, or org-wide quotas.
+
+### Example Fixed-Cost Comparison
+
+For 30 APIM instances (10 business units x 3 environments, 2-region production, 730 hours/month on Pay-as-you-go; confirm current pricing):
+
+| Model | Environment Units | Estimated Fixed Monthly Cost |
+| :--- | :--- | :--- |
+| **1:1 per instance** | 40 (5 Base, 5 Intermediate, 10 Comp non-prod, 20 Comp prod) | ~$112,055/mo (+$15,330/mo if Base needs Shared Flows/Products) |
+| **Consolidated (`nonprod` + `prod`)** | 4 (2 Intermediate, 2 Comprehensive) | ~$9,782/mo (before API calls and networking) |
+
+PAYG reference rates (730 hr/mo): `Base` ~$365/mo (Standard only, no Shared Flows or Products, 50 QPS, 20 PDUs, max 5/org), `Intermediate` ~$1,460/mo (100 QPS, 50 PDUs, max 5/org), `Comprehensive` ~$3,431/mo (autoscaled, multi-region, 100 PDUs included, up to 85/org). Subscription 2024 tiers (Standard / Enterprise / Enterprise Plus) include 3 / 6 / 12 active environments per region and 250 / 500 / 1,500 deployed proxy units (PDUs).
+
+### Key Platform Limits
+
+| Resource | Limit |
+| :--- | :--- |
+| Environments / Environment groups per org | 85 / 85 |
+| Hostnames per environment group | 100 |
+| Runtime instances per org | 10 (6,000 PDUs per instance) |
+| Apigee Spaces per org | 20 |
+| Shared flows per environment | 150 (75 in PAYG docs) |
+| Proxy endpoints / flows per proxy | 10 / 200 |
+| Retained revisions per proxy | 250 |
+| Keys per app | 10 |
+| PSC endpoint attachments per org | 1,000 |

@@ -1,13 +1,13 @@
-# Day-2 Operations & Maintainability
+# Day-2 Operations
 
-**Core principle:** Retire `apim2apigee` after migration. Your permanent target repository runs on standard Apigee tooling only, with clear support-tier boundaries:
+Retire `apim2apigee` once cutover finishes. Your permanent API repository runs on standard Apigee tooling only, with clear support boundaries:
 
-- **Officially supported (Google Cloud Support SLA):** `gcloud`, `gcloud apihub`, Apigee REST APIs, Apigee API hub, Secret Manager, Cloud Logging, Cloud Trace, Cloud Monitoring, and the `hashicorp/google` Terraform provider.
-- **Google-maintained Apache 2.0 (best-effort, no SLA):** `apigee/apigeecli`, `GoogleCloudPlatform/cloud-foundation-fabric`, `apigee/apigeelint` (optional), `apigee/apigee-go-gen` (optional), and `GoogleCloudPlatform/apigee-samples` agent skills.
+- **Covered by Google Cloud Support SLA:** `gcloud`, `gcloud apihub`, Apigee REST APIs, Apigee API hub, Secret Manager, Cloud Logging, Cloud Trace, Cloud Monitoring, and the `hashicorp/google` Terraform provider.
+- **Google-maintained Apache 2.0 (best-effort, no SLA):** `apigee/apigeecli`, `GoogleCloudPlatform/cloud-foundation-fabric`, optional `apigee/apigeelint`, optional `apigee/apigee-go-gen`, and `GoogleCloudPlatform/apigee-samples` agent skills.
 
-## Target GitOps Repository Layout
+## Target GitOps Repository
 
-Keep API runtime configuration separate from landing-zone Terraform state, and never commit secret values:
+Keep API proxy configuration separate from landing-zone Terraform state, and never commit secret values. Copy [examples/target-repo/](https://github.com/ra2085/apim-to-apigee-migration/tree/main/examples/target-repo) as your starting point:
 
 ```text
 api-platform/
@@ -23,44 +23,44 @@ api-platform/
 └── AGENTS.md                        # Pinned upstream apigee-samples skill references
 ```
 
-## CI/CD Pipeline Stages (GitHub Actions & Azure DevOps)
+## CI/CD Pipeline Flow
 
-Both starter templates in [examples/target-repo/](../examples/target-repo/) use two CLI binaries (`gcloud` and `apigeecli`) and run:
+Both starter workflows (GitHub Actions and Azure DevOps) use `gcloud` and `apigeecli` to run the same eight stages:
 
-1. **Lint and validate:** bundle structure, Spectral on `specs/`, optional `apigeelint`.
-2. **Content-hash change detection:** skip unchanged proxies so you do not burn revisions against the 250-revision cap.
-3. **Keyless auth (WIF/OIDC):** `google-github-actions/auth` on GitHub Actions; `AzureCLI@2` with a WIF-backed ARM service connection (`addSpnToEnvironment: true`) on Azure DevOps. **Note:** Google Cloud WIF enforces a **127-byte `google.subject` limit**; fail fast if longer and use short service-connection names rather than truncating.
-4. **Import once:** `gcloud apigee apis import --from-bundle` (or `apigeecli apis create bundle`).
-5. **Deploy `dev`** and run contract/smoke tests.
-6. **Manual approval** to promote the **exact tested revision** to `stage` and `prod`.
-7. **Prune old revisions:** inspect active deployments first and delete undeployed revisions past your retention count (well below 250).
-8. **Sync API hub:** update specs and tags via `gcloud apihub` or `apigeecli apihub`.
+1. **Validate:** Check bundle structure, lint OpenAPI specs with Spectral, and optionally run `apigeelint`.
+2. **Detect changes:** Skip unchanged proxies using content hashes so you do not create unnecessary revisions.
+3. **Authenticate without static keys:** Use Workload Identity Federation (OIDC). In Azure DevOps, keep service-connection names short because Google Cloud WIF enforces a 127-byte `google.subject` limit (the template fails fast if exceeded).
+4. **Import once:** Import each changed proxy bundle once to create a single tested revision.
+5. **Deploy to `dev`:** Deploy and run contract and smoke tests.
+6. **Promote with approval:** Require manual approval to promote the exact same revision to `stage` and `prod`.
+7. **Prune old revisions:** Check active deployments first and delete old undeployed revisions to stay well under Apigee's 250-revision limit.
+8. **Update API hub:** Sync updated specs and tags via `gcloud apihub` or `apigeecli apihub`.
 
-## Proxy Authoring, API hub, Secrets, Observability & FinOps
+## Ongoing Maintenance
 
-- **Authoring:** Maintain migrated proxies as Native XML assisted by pinned upstream `apigee-samples` skills (`apigee-security-engineering`, `apigee-performance-engineering`, `apigee-proxy-review`). Net-new simple REST/AI APIs can use `apigee-go-gen` or Apigee Feature Templates (`gcloud apigee apis import --from-template`). Platform teams own Shared Flows, Flow Hooks, Spaces, CI, and Terraform; app teams own Space-scoped thin proxies, specs, and tests.
-- **API hub (always on):** Permanent single catalog, Spectral linting, Specification boost (Preview), dependency tracking, developer portal, and the GA API hub MCP server.
-- **Secrets:** Keep Secret Manager as the canonical vault. Sync into masked KVMs via Eventarc/Pub/Sub -> Cloud Run (operate as permanent Day-2 infrastructure with a DLQ, alerting, and rotation SLOs) or CI-driven updates. Evaluate Apigee Auth Manager once it becomes publicly available.
-- **Observability:** Cloud Logging (`MessageLogging`, 256 KB log entry limit), Cloud Trace (`TraceConfig` + `TraceCapture`), Apigee Analytics, and tunable placeholder Cloud Monitoring alerts (5xx spikes, p95/p99 latency regression, target timeouts, `protocol.http.TooBigBody`, 429 spikes, TLS cert expiry) calibrated against APIM baselines.
-- **FinOps:** Track Standard vs. Extensible metering (5x), `Environment x Region` count, deployed proxy units, revision counts (<250), and retire temporary cross-cloud egress paths after backends move out of Azure.
+- **Authoring proxies:** Platform teams own shared flows, Flow Hooks, Spaces, CI/CD, and Terraform. App teams own Space-scoped proxies, specs, and tests, using pinned upstream skills from `GoogleCloudPlatform/apigee-samples` (`apigee-security-engineering`, `apigee-performance-engineering`, `apigee-proxy-review`). For net-new simple REST or AI APIs, teams can also use Apigee Feature Templates (`gcloud apigee apis import --from-template`) or `apigee-go-gen`. See [Technical Details](reference/technical-details.md#bundle-format-and-yaml-options).
+- **API catalog:** Keep Apigee API hub as the single catalog for specs, Spectral linting, dependency tracking, developer portal publishing, and the API hub MCP server.
+- **Secrets:** Keep Secret Manager as the source of truth. Sync updates into masked KVMs via CI/CD or an Eventarc/Cloud Run worker (with a dead-letter queue, alerts, and rotation SLOs).
+- **Observability:** Combine Cloud Logging (`MessageLogging`, 256 KB entry cap), Cloud Trace, and Apigee Analytics. Add Cloud Monitoring alerts for 5xx spikes, latency regressions, target timeouts, oversized payloads, 429 spikes, and TLS certificate expiry, tuned against your APIM baselines.
+- **Cost hygiene:** Monitor Standard vs. Extensible call ratios (5x), active `Environment x Region` counts, deployed proxy units, and retained revisions (<250). Remove temporary cross-cloud routing once backends move out of Azure.
 
-## Minimal Team RACI
+## Team Ownership (RACI)
 
 | Activity | Platform Team | App / API Team | Security / NetOps |
 | :--- | :---: | :---: | :---: |
-| Terraform, VPC/PSC, IAM, WIF | R/A | I | C (A for VPC/IAM policy) |
-| Shared Flows, Flow Hooks, Spaces, CI templates | R/A | C | C |
-| Proxy logic, OpenAPI specs, API tests | C | R/A | I |
-| Secret Manager vault & KMS/rotation policy | C | I | R/A |
-| Secret-to-KVM sync runtime & alerts | R/A | I | C |
-| API hub catalog governance & FinOps review | R/A | R | C |
+| Terraform, networking, IAM, WIF | R/A | I | C (A for policy) |
+| Shared flows, Flow Hooks, Spaces, CI templates | R/A | C | C |
+| Proxy logic, OpenAPI specs, tests | C | R/A | I |
+| Secret Manager vault and rotation policy | C | I | R/A |
+| Secret-to-KVM sync and alerts | R/A | I | C |
+| API hub governance and cost review | R/A | R | C |
 
-## What Can vs. Cannot Be Compressed
+## What You Can Pre-Wire vs. What Still Takes Time
 
-| Ready on Day 1 (Pre-Wired) | Cannot Safely Compress |
+| Ready on Day 1 | Cannot Safely Skip |
 | :--- | :--- |
-| GitOps repo layout and branch rules | Progressive weighted traffic shifting |
-| GitHub Actions and Azure DevOps templates | Production soak windows under real load |
-| Pinned Terraform baseline and API hub catalog | Client-breaking contract or auth changes |
-| Starter alert placeholders and runbooks | Tier 4 C# policy re-architecture |
-| Pinned upstream `apigee-samples` skills | Team muscle memory for Debug/Trace and incident response |
+| GitOps repo layout and branch rules | Gradual weighted traffic shifting |
+| GitHub Actions and Azure DevOps templates | Production soak periods under real load |
+| Pinned Terraform and API hub setup | Client-breaking contract or auth changes |
+| Starter alerts, runbooks, and templates | Tier 4 custom C# redesign |
+| Pinned upstream `apigee-samples` skills | Team practice with debugging and incident response |

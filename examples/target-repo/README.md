@@ -14,7 +14,7 @@ Keep landing-zone Terraform state in a **separate** repository or state bucket. 
 ├── AGENTS.md                        # Pinned upstream apigee-samples skill references
 ├── .github/workflows/deploy.yml     # GitHub Actions pipeline (WIF keyless auth)
 ├── azure-pipelines.yml              # Azure DevOps pipeline (WIF + 127-byte subject guard)
-├── proxies/<api>/apiproxy/          # One directory per API proxy (Native XML)
+├── proxies/<api>/apiproxy/          # One directory per API proxy
 ├── sharedflows/<sf>/sharedflowbundle/
 ├── config/
 │   ├── org/                         # API products (explicit environments, no secrets)
