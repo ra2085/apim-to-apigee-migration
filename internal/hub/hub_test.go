@@ -115,3 +115,66 @@ func TestSyncCreatesPluginAndDetectsHTTP200Error(t *testing.T) {
 		t.Fatalf("unexpected call state plugin=%v inst=%v collect=%d", pluginCreated.Load(), instanceCreated.Load(), collectCalls.Load())
 	}
 }
+
+func TestSyncAutoDetectsSystemPluginAndEnrichesOnly(t *testing.T) {
+	var patchedBody map[string]any
+	var patchCount atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ":collectApiData") || strings.Contains(r.URL.Path, "/plugins/apim2apigee") {
+			t.Errorf("must not run Path B when system-azure-apim instance matches: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/plugins/system-azure-apim/instances"):
+			_, _ = w.Write([]byte(`{"pluginInstances":[{"name":"projects/hub-proj/locations/us-central1/plugins/system-azure-apim/instances/az-1","additionalConfig":{"subscription_id":{"stringValue":"sub-1"},"resource_group":{"stringValue":"rg-1"},"service_name":{"stringValue":"demo"}}}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/attributes/"):
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/apis"):
+			_, _ = w.Write([]byte(`{"apis":[{"name":"projects/hub-proj/locations/us-central1/apis/orders","displayName":"Orders API","attributes":{"projects/hub-proj/locations/us-central1/attributes/owner-team":{"stringValues":{"values":["checkout"]}}}},{"name":"projects/hub-proj/locations/us-central1/apis/dup1","displayName":"Dup"},{"name":"projects/hub-proj/locations/us-central1/apis/dup2","displayName":"dup"}]}`))
+		case r.Method == "PATCH" && strings.HasSuffix(r.URL.Path, "/apis/orders"):
+			if r.URL.Query().Get("updateMask") != "attributes" {
+				t.Errorf("expected updateMask=attributes, got %q", r.URL.Query().Get("updateMask"))
+			}
+			_ = json.NewDecoder(r.Body).Decode(&patchedBody)
+			patchCount.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	inv := &model.Inventory{
+		Source:  model.SourceInfo{Kind: "arm", SubscriptionID: "SUB-1", ResourceGroup: "RG-1", ServiceName: "demo"},
+		Service: model.ServiceMetadata{Name: "demo"},
+		APIs: []model.API{
+			{ID: "orders", DisplayName: "orders api", ResourceURI: "subscriptions/sub-1/resourceGroups/rg-1/service/demo/apis/orders"},
+			{ID: "missing", DisplayName: "No Match", ResourceURI: "subscriptions/sub-1/resourceGroups/rg-1/service/demo/apis/missing"},
+			{ID: "dup", DisplayName: "Dup", ResourceURI: "subscriptions/sub-1/resourceGroups/rg-1/service/demo/apis/dup"},
+		},
+	}
+	rep := &model.AssessmentReport{
+		APIs: []model.APIAssessment{{ID: "orders", Wave: 1, Tier: 1, TierLabel: "Green"}},
+	}
+
+	c := rest.New(rest.StaticTokenProvider{Value: "tok"})
+	res, err := Sync(context.Background(), c, SyncConfig{
+		Endpoint: srv.URL,
+		Project:  "hub-proj",
+		Location: "us-central1",
+	}, inv, rep)
+	if err != nil {
+		t.Fatalf("Sync failed: %v", err)
+	}
+	if res.Mode != "enrich-only" || res.APIsEnriched != 1 || res.APIsUnmatched != 2 || patchCount.Load() != 1 {
+		t.Fatalf("unexpected enrich result: %+v patchCount=%d", res, patchCount.Load())
+	}
+	attrs := patchedBody["attributes"].(map[string]any)
+	if _, ok := attrs["projects/hub-proj/locations/us-central1/attributes/owner-team"]; !ok {
+		t.Fatalf("existing unrelated attribute was dropped: %+v", attrs)
+	}
+	if _, ok := attrs["projects/hub-proj/locations/us-central1/attributes/migration-wave"]; !ok {
+		t.Fatalf("expected migration-wave attribute: %+v", attrs)
+	}
+}

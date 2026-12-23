@@ -1,0 +1,59 @@
+# Abstracted network snapshot for apim-network-tf (Mode 2).
+# Booleans, enums, counts, and region names ONLY.
+# Never include real IP addresses, CIDR ranges, project IDs, tenant IDs, or hostnames.
+
+schema_version: "1"
+mode: prod # poc | prod
+billing_type: payg # evaluation | payg | subscription
+environment_type: comprehensive # base | intermediate | comprehensive
+
+regions:
+  primary: us-central1
+  additional: [] # e.g. ["us-east4"]
+  analytics: us-central1
+
+quadrants:
+  ext_to_ext: true
+  ext_to_int: true
+  int_to_ext: false
+  int_to_int: true
+
+internal_backends:
+  gcp: true
+  azure_or_onprem: true
+
+network:
+  topology: shared_vpc # standalone | shared_vpc
+  existing_landing_zone: none # none | cff_fast | custom
+  shared_vpc_host_owns_lb: true
+  proxy_only_subnet_exists: false
+
+compliance:
+  vpc_sc_on_apigee_project: false
+  vpc_sc_on_peer_project: false # host VPC or southbound producer project
+  drz_enabled: false
+  drz_location: none # e.g. eu | us-central1 | none
+  strict_cmek_only: false
+
+cross_cloud:
+  connectivity: ha_vpn # none | ha_vpn | cross_cloud_interconnect | public_internet
+  region: us-central1
+  global_dynamic_routing: true
+  overlapping_cidrs: false
+
+edge_and_egress:
+  static_nat_ip_count: 1 # 0, 1, or >1 (uses raw google_apigee_nat_address for >1)
+  northbound_mtls: false
+  southbound_mtls: false
+  self_signed_client_certs: false
+  self_signed_backend_certs: false
+  shared_hostname_cutover: true
+  existing_edge_router: none # none | azure_front_door | cloudflare | akamai | app_gateway
+
+apihub:
+  placement: dedicated_host_project # dedicated_host_project | colocated
+  disable_search: false # set true when strict_cmek_only is true
+
+tenancy:
+  apigee_spaces_count: 2 # max 20 per org
+  private_dns_peering_zones_count: 1

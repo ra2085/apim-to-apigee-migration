@@ -30,6 +30,7 @@ import (
 	"github.com/ra2085/apim-to-apigee-migration/internal/model"
 	"github.com/ra2085/apim-to-apigee-migration/internal/rest"
 	"github.com/ra2085/apim-to-apigee-migration/internal/scaffold"
+	"github.com/ra2085/apim-to-apigee-migration/internal/secrets"
 	"github.com/ra2085/apim-to-apigee-migration/internal/validate"
 )
 
@@ -59,6 +60,8 @@ func run(args []string) int {
 		return cmdScaffold(args[1:])
 	case "validate":
 		return cmdValidate(ctx, args[1:])
+	case "secrets-sync":
+		return cmdSecretsSync(ctx, args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
 		printUsage()
@@ -81,12 +84,13 @@ func printUsage() {
        apim2apigee validate --dir out/proxies --offline
 
 Commands:
-  extract   Read-only APIM extraction (ARM REST or offline apiops/apiops-cli folder)
-  assess    Resolve policy inheritance, score Tier 1-4, check limits & metering
-  hub       Manage Apigee API hub registration (subcommand: sync)
-  scaffold  Generate Native Apigee XML bundles (apiproxy/ + sharedflowbundle/)
-  validate  Run built-in XML/AST checks and optional server-side ?action=validate
-  version   Print version
+  extract       Read-only APIM extraction (ARM REST or offline apiops/apiops-cli folder)
+  assess        Resolve policy inheritance, score Tier 1-4, check limits & metering
+  hub           Manage Apigee API hub registration (subcommand: sync)
+  scaffold      Generate Native Apigee XML bundles (apiproxy/ + sharedflowbundle/)
+  validate      Run built-in XML/AST checks and optional server-side ?action=validate
+  secrets-sync  Isolated in-memory HTTPS transfer of secret named values & keys (run outside agent sessions)
+  version       Print version
 
 Run 'apim2apigee <command> -h' for flags. Pass --json for structured stdout output.
 `)
@@ -194,6 +198,9 @@ func cmdHub(ctx context.Context, args []string) int {
 	endpoint := fs.String("apihub-endpoint", rest.DefaultAPIHubEndpoint, "API hub base URL (use https://apihub.<region>.rep.googleapis.com for DRZ)")
 	pluginID := fs.String("plugin-id", hub.DefaultPluginID, "Custom USER_OWNED plugin ID")
 	instID := fs.String("instance-id", "", "Plugin instance ID (default: apim-<service>)")
+	tenantID := fs.String("tenant-id", "", "Optional Azure Entra tenant ID for detecting existing system-azure-apim instances")
+	enrichOnly := fs.Bool("enrich-only", false, "Only PATCH API-scoped migration-* custom attributes on existing API hub entries")
+	noDetect := fs.Bool("no-detect-system-plugin", false, "Skip automatic detection of existing system-azure-apim plugin instances")
 	dryRun := fs.Bool("dry-run", true, "Preview without calling API hub")
 	execute := fs.Bool("execute", false, "Actually push changes to API hub (disables --dry-run)")
 	noHub := fs.Bool("no-hub", false, "Escape hatch: skip API hub sync (for offline CI or unsupported strict-in-transit DRZ regions only)")
@@ -228,13 +235,16 @@ func cmdHub(ctx context.Context, args []string) int {
 		client = rest.New(rest.GCloudTokenProvider{})
 	}
 	res, err := hub.Sync(ctx, client, hub.SyncConfig{
-		Endpoint:         *endpoint,
-		Project:          *project,
-		Location:         *location,
-		PluginID:         *pluginID,
-		PluginInstanceID: *instID,
-		InventoryDir:     filepath.Dir(*invPath),
-		DryRun:           isDryRun,
+		Endpoint:               *endpoint,
+		Project:                *project,
+		Location:               *location,
+		PluginID:               *pluginID,
+		PluginInstanceID:       *instID,
+		InventoryDir:           filepath.Dir(*invPath),
+		TenantID:               *tenantID,
+		EnrichOnly:             *enrichOnly,
+		DisableSystemDetection: *noDetect,
+		DryRun:                 isDryRun,
 	}, inv, rep)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hub sync error: %v\n", err)
@@ -244,7 +254,11 @@ func cmdHub(ctx context.Context, args []string) int {
 	if !isDryRun {
 		mode = "SYNCED"
 	}
-	emit(*asJSON, res, fmt.Sprintf("[%s] %d API(s) prepared for %s (%d spec(s) skipped)", mode, res.APIsSynced, res.PluginInstanceName, res.SpecsSkipped))
+	if res.Mode == "enrich-only" {
+		emit(*asJSON, res, fmt.Sprintf("[%s enrich-only] %d API(s) enriched, %d unmatched", mode, res.APIsEnriched, res.APIsUnmatched))
+	} else {
+		emit(*asJSON, res, fmt.Sprintf("[%s] %d API(s) prepared for %s (%d spec(s) skipped)", mode, res.APIsSynced, res.PluginInstanceName, res.SpecsSkipped))
+	}
 	return model.ExitOK
 }
 
@@ -329,6 +343,115 @@ func cmdValidate(ctx context.Context, args []string) int {
 	}
 	if rep.Errors > 0 {
 		return model.ExitValidation
+	}
+	return model.ExitOK
+}
+
+func cmdSecretsSync(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("secrets-sync", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	subID := fs.String("subscription", "", "Azure subscription ID")
+	rg := fs.String("resource-group", "", "Azure resource group")
+	svc := fs.String("service", "", "Azure APIM service name")
+	armEndpoint := fs.String("arm-endpoint", rest.DefaultARMEndpoint, "Azure ARM endpoint base URL")
+	apiVer := fs.String("api-version", extract.DefaultARMVersion, "Azure APIM ARM api-version")
+	org := fs.String("org", "", "Target Apigee organization ID")
+	env := fs.String("env", "", "Target Apigee environment for masked KVM (required unless --skip-named-values)")
+	kvmName := fs.String("kvm-name", secrets.DefaultKVMName, "Target Apigee masked KVM name")
+	defaultAG := fs.String("default-appgroup", secrets.DefaultAppGroupName, "AppGroup for ownerless APIM subscriptions")
+	apigeeEndpoint := fs.String("apigee-endpoint", rest.DefaultApigeeEndpoint, "Apigee base URL (use https://<loc>-apigee.googleapis.com for DRZ)")
+	keyMode := fs.String("key-mode", "", "Required: 'preserve' (keep legacy keys + K_new) or 'rotate-pre' (fresh keys)")
+	singleKey := fs.Bool("single-key", false, "In preserve mode, delete auto-generated K_new after importing legacy keys")
+	ackAudit := fs.Bool("ack-audit-log-exposure", false, "Acknowledge that --key-mode=preserve writes keys/{key} to _Required Admin Activity logs for 400 days")
+	printPreflight := fs.Bool("print-preflight", false, "Print the org-admin gcloud audit-log pre-flight checklist and exit")
+	productMapPath := fs.String("product-map", "", "Optional JSON file mapping APIM product IDs or scopes to Apigee API Product names")
+	skipNV := fs.Bool("skip-named-values", false, "Skip secret named value migration")
+	skipSubs := fs.Bool("skip-subscriptions", false, "Skip developer and subscription key migration")
+	dryRun := fs.Bool("dry-run", true, "Preview without calling :listValue, :listSecrets, or writing to Apigee")
+	execute := fs.Bool("execute", false, "Execute live in-memory secret transfer (disables --dry-run)")
+	asJSON := fs.Bool("json", false, "Emit JSON count summary (zero secrets or emails) to stdout")
+	if err := fs.Parse(args); err != nil {
+		return model.ExitUsage
+	}
+
+	if *printPreflight {
+		fmt.Print(secrets.PreflightChecklist(*org))
+		return model.ExitOK
+	}
+	if *keyMode != secrets.KeyModePreserve && *keyMode != secrets.KeyModeRotatePre {
+		fmt.Fprintln(os.Stderr, "error: --key-mode is required and must be 'preserve' or 'rotate-pre'")
+		return model.ExitUsage
+	}
+	isDryRun := *dryRun && !*execute
+	if *keyMode == secrets.KeyModePreserve && !isDryRun && !*ackAudit {
+		fmt.Fprint(os.Stderr, secrets.PreflightChecklist(*org))
+		fmt.Fprintln(os.Stderr, "\nerror: pass --ack-audit-log-exposure after completing the checklist above")
+		return model.ExitGovernance
+	}
+	if *subID == "" || *rg == "" || *svc == "" || *org == "" {
+		fmt.Fprintln(os.Stderr, "error: --subscription, --resource-group, --service, and --org are required")
+		return model.ExitUsage
+	}
+	if !*skipNV && *env == "" {
+		fmt.Fprintln(os.Stderr, "error: --env is required unless --skip-named-values is set")
+		return model.ExitUsage
+	}
+
+	var productMap map[string]string
+	if *productMapPath != "" {
+		raw, err := os.ReadFile(*productMapPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "read product map: %v\n", err)
+			return model.ExitUsage
+		}
+		if err := json.Unmarshal(raw, &productMap); err != nil {
+			fmt.Fprintf(os.Stderr, "parse product map JSON: %v\n", err)
+			return model.ExitUsage
+		}
+	}
+
+	if *keyMode == secrets.KeyModePreserve && isDryRun && !*asJSON {
+		fmt.Fprintln(os.Stderr, secrets.PreflightChecklist(*org))
+	}
+
+	azClient := rest.New(rest.AzTokenProvider{Resource: *armEndpoint})
+	var apigeeClient *rest.Client
+	if !isDryRun {
+		apigeeClient = rest.New(rest.GCloudTokenProvider{})
+	}
+	res, err := secrets.Sync(ctx, azClient, apigeeClient, secrets.Config{
+		ARMEndpoint:         *armEndpoint,
+		APIVersion:          *apiVer,
+		SubscriptionID:      *subID,
+		ResourceGroup:       *rg,
+		ServiceName:         *svc,
+		ApigeeEndpoint:      *apigeeEndpoint,
+		Org:                 *org,
+		Env:                 *env,
+		KVMName:             *kvmName,
+		DefaultAppGroup:     *defaultAG,
+		KeyMode:             *keyMode,
+		SingleKey:           *singleKey,
+		AckAuditLogExposure: *ackAudit,
+		SkipNamedValues:     *skipNV,
+		SkipSubscriptions:   *skipSubs,
+		ProductMap:          productMap,
+		DryRun:              isDryRun,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "secrets-sync error: %v\n", err)
+		return model.ExitRuntime
+	}
+	mode := "DRY-RUN"
+	if !isDryRun {
+		mode = "SYNCED"
+	}
+	emit(*asJSON, res, fmt.Sprintf("[%s %s] namedValues=%d (kvDeferred=%d) devs=%d appGroups=%d apps=%d keysImported=%d keysGenerated=%d revoked=%d deleted=%d invalid=%d masterBlocked=%d skipped=%d",
+		mode, res.KeyMode, res.NamedValuesSynced, res.NamedValuesDeferred, res.DevelopersEnsured, res.AppGroupsEnsured, res.AppsEnsured, res.KeysImported, res.KeysGenerated, res.KeysRevoked, res.KeysDeleted, res.KeysInvalid, res.MasterBlocked, res.SubscriptionsSkipped))
+	if !*asJSON {
+		for _, w := range res.Warnings {
+			fmt.Fprintf(os.Stderr, "  [WARN] %s\n", w)
+		}
 	}
 	return model.ExitOK
 }

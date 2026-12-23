@@ -18,14 +18,14 @@ api-platform/
 │   └── env/{dev,stage,prod}/        # Target servers, KVM schemas (keys only), caches, flow hooks
 ├── specs/<api>/openapi.yaml         # Canonical OpenAPI specs
 ├── tests/<api>/                     # Contract and smoke tests
-├── .github/workflows/deploy.yml     # GitHub Actions starter (Phase 1B)
-├── azure-pipelines.yml              # Azure DevOps starter (Phase 1B)
+├── .github/workflows/deploy.yml     # GitHub Actions starter
+├── azure-pipelines.yml              # Azure DevOps starter
 └── AGENTS.md                        # Pinned upstream apigee-samples skill references
 ```
 
 ## CI/CD Pipeline Stages (GitHub Actions & Azure DevOps)
 
-Both starter templates (added in Phase 1B under `examples/target-repo/`) use two CLI binaries (`gcloud` and `apigeecli`) and run:
+Both starter templates in [examples/target-repo/](../examples/target-repo/) use two CLI binaries (`gcloud` and `apigeecli`) and run:
 
 1. **Lint and validate:** bundle structure, Spectral on `specs/`, optional `apigeelint`.
 2. **Content-hash change detection:** skip unchanged proxies so you do not burn revisions against the 250-revision cap.

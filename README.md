@@ -8,8 +8,8 @@ A dependency-free, single-binary Go CLI, Terraform starter example, and portable
 
 | Surface | Current Test Coverage | Notes |
 | :--- | :--- | :--- |
-| Go CLI (`extract`, `assess`, `hub sync`, `scaffold`, `validate`) | Automated unit tests + offline fixture checks | Pure Go standard library, zero external Go module dependencies |
-| Apigee X + API hub Terraform & outputs | Validated against official docs & CI `terraform validate` | Test in a dedicated POC project before production use |
+| Go CLI (`extract`, `assess`, `hub sync`, `scaffold`, `validate`, `secrets-sync`) | Automated unit tests (`httptest`) + offline fixture checks | Pure Go standard library, zero external Go module dependencies |
+| Apigee X + API hub Terraform (`poc-quickstart`, `prod-shared-vpc`) | Validated against official docs & CI `terraform validate` | Test in a dedicated POC project before production use |
 | Azure APIM extraction | Static offline fixtures + `httptest` + public Microsoft docs | **Not yet validated against a live Azure APIM tenant**; offline reports are watermarked |
 | Tier 4 C#, networking, cutover | Manual review required | Scaffolding only; customer owns production validation |
 
@@ -23,12 +23,12 @@ Migrating from Azure APIM to Apigee X spans two distinct concerns: **inventory a
 
 ## Start Here: 4-Step Journey
 
-1. **Provision** Apigee X (Private Service Connect, no VPC peering CIDR ranges required unless using VPC-SC) and API hub using [examples/poc-quickstart/](examples/poc-quickstart/) or the `apim-network-tf` skill.
+1. **Provision** Apigee X (Private Service Connect, no VPC peering CIDR ranges required unless using VPC-SC) and API hub using [examples/poc-quickstart/](examples/poc-quickstart/) (POC), [examples/prod-shared-vpc/](examples/prod-shared-vpc/) (3-step production Shared VPC), or the `apim-network-tf` skill (Q&A or `network-snapshot.yaml`).
 2. **Extract & catalog in API hub** (secrets and user emails are scrubbed automatically before saving):
    - From a live Azure APIM instance (read-only metadata only), or
    - From an offline `Azure/apiops` / `Azure/apiops-cli` export folder.
 3. **Assess & scaffold** Native Apigee XML bundles (`apiproxy/` and `sharedflowbundle/`). `assess` surfaces **only** the warnings triggered by your actual export.
-4. **Validate, deploy & cut over**, then switch your team onto a standard GitOps repository using standard Apigee tooling (no ongoing dependency on `apim2apigee`).
+4. **Validate, deploy & cut over** (transferring secret named values and subscription keys in an isolated runner via `secrets-sync`), then switch your team onto [examples/target-repo/](examples/target-repo/) using standard Apigee tooling (no ongoing dependency on `apim2apigee`).
 
 ## Zero-Azure Quickstart
 
@@ -80,3 +80,5 @@ Repeat with `fixtures/02-complex-enterprise` to inspect C# `rawxml` parsing, Liq
 - [Security, Secret Separation & Subscription Keys](docs/security-and-keys.md)
 - [Day-2 Operations & Maintainability](docs/day2-operations.md)
 - [Production Reference & Edge Cases](docs/reference/edge-cases.md)
+- [Live Azure APIM Calibration Checklist](docs/reference/live-calibration-checklist.md)
+- [ADR, Cutover Runbook & Key-Rotation Templates](templates/)

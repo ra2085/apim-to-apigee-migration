@@ -32,7 +32,7 @@ apim2apigee extract \
 
 ## Register in Apigee API hub
 
-`hub sync` defaults to `--dry-run`. Pass `--execute` to create the custom `USER_OWNED` plugin (`apim2apigee`), plugin instance, and `API`-scoped migration attributes, then push one API per `:collectApiData` call (raw specs over 7 MiB are skipped with a warning to stay within API hub's 10 MB limit after base64 expansion).
+`hub sync` defaults to `--dry-run`. Pass `--execute` to create the custom `USER_OWNED` plugin (`apim2apigee`), plugin instance, and `API`-scoped migration attributes, then push one API per `:collectApiData` call (raw specs over 7 MiB are skipped with a warning to stay within API hub's 10 MB limit after base64 expansion). When running against a live ARM inventory, `hub sync` automatically checks `ListPluginInstances` for an existing `system-azure-apim` instance matching the same Azure service and switches to `--enrich-only` (PATCHing `API`-scoped `migration-*` attributes only). Pass `--enrich-only` explicitly, `--tenant-id` to disambiguate, or `--no-detect-system-plugin` to skip detection.
 
 ```bash
 apim2apigee hub sync \
@@ -64,6 +64,29 @@ apim2apigee validate --dir out/proxies --org my-apigee-org
 ```
 
 Pass `--strict` to `validate` to treat pending `TODO(apim2apigee)` markers and unresolved `{{...}}` placeholders as errors (exit code `3`).
+
+## Transfer Secret Named Values & Subscription Keys (`secrets-sync`)
+
+Run `secrets-sync` **only** from an ephemeral, isolated runner (zero Git checkout, zero AI agent access, zero plaintext disk writes, short-lived OIDC/WIF tokens). It requires an explicit `--key-mode` (`preserve` or `rotate-pre`).
+
+```bash
+# Print the org-admin gcloud audit-log checklist first when using preserve mode
+apim2apigee secrets-sync --print-preflight --org my-apigee-org
+
+# Dry-run (never calls :listValue or :listSecrets)
+apim2apigee secrets-sync \
+  --subscription 00000000-0000-0000-0000-000000000000 \
+  --resource-group my-rg --service my-apim \
+  --org my-apigee-org --env prod \
+  --key-mode preserve --dry-run
+
+# Execute (add --ack-audit-log-exposure after completing the checklist; add --single-key to delete K_new)
+apim2apigee secrets-sync \
+  --subscription 00000000-0000-0000-0000-000000000000 \
+  --resource-group my-rg --service my-apim \
+  --org my-apigee-org --env prod \
+  --key-mode preserve --ack-audit-log-exposure --execute
+```
 
 ## Exit Codes
 

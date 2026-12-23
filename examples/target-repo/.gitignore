@@ -1,0 +1,11 @@
+.env
+.env.*
+*.pem
+*.pfx
+*.p12
+*.key
+*.jks
+*.jar
+secrets/
+dist/
+out/

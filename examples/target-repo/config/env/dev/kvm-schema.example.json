@@ -1,0 +1,9 @@
+{
+  "name": "apim-migrated-secrets",
+  "encrypted": true,
+  "maskedValues": true,
+  "entryKeysOnly": [
+    "partner-secret"
+  ],
+  "note": "Schema placeholder only. Populate secret values out of band via Secret Manager sync or apim2apigee secrets-sync."
+}

@@ -1,0 +1,25 @@
+{
+  "name": "starter",
+  "displayName": "Starter API Product",
+  "approvalType": "auto",
+  "environments": [
+    "dev"
+  ],
+  "operationGroup": {
+    "operationConfigType": "proxy",
+    "operationConfigs": [
+      {
+        "apiSource": "orders-api",
+        "operations": [
+          {
+            "resource": "/**",
+            "methods": [
+              "GET",
+              "POST"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

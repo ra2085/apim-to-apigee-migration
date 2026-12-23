@@ -1,0 +1,224 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Deploy Apigee Proxies
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  APIGEECLI_VERSION: "v2.17.0"
+  RETENTION_REVISIONS: "20"
+
+jobs:
+  detect-and-validate:
+    name: Detect Changes and Validate Bundles
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed_proxies: ${{ steps.detect.outputs.proxies }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect changed proxies by content hash
+        id: detect
+        run: |
+          BASE_REF="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ -z "$BASE_REF" ] || [ "$BASE_REF" = "0000000000000000000000000000000000000000" ]; then
+            FILES="$(git ls-files 'proxies/**')"
+          else
+            FILES="$(git diff --name-only "$BASE_REF" HEAD -- 'proxies/**')"
+          fi
+          PROXIES="$(printf '%s\n' "$FILES" | awk -F/ 'NF>=2 && $1=="proxies" {print $2}' | sort -u | tr '\n' ' ' | xargs)"
+          echo "Changed proxies: ${PROXIES:-none}"
+          echo "proxies=$PROXIES" >> "$GITHUB_OUTPUT"
+
+      - name: Validate proxy bundle structure
+        env:
+          CHANGED: ${{ steps.detect.outputs.proxies }}
+        run: |
+          for proxy in $CHANGED; do
+            if [ ! -d "proxies/$proxy/apiproxy" ]; then
+              echo "Missing proxies/$proxy/apiproxy directory"
+              exit 1
+            fi
+          done
+          # Optional: add Spectral for specs/ and apigeelint here.
+
+  deploy-dev:
+    name: Import and Deploy to dev
+    needs: detect-and-validate
+    if: github.event_name != 'pull_request' && needs.detect-and-validate.outputs.changed_proxies != ''
+    runs-on: ubuntu-latest
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      revisions: ${{ steps.deploy.outputs.revisions }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Authenticate via WIF (keyless)
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Install pinned apigeecli
+        run: |
+          curl -sSLf "https://github.com/apigee/apigeecli/releases/download/${APIGEECLI_VERSION}/apigeecli_${APIGEECLI_VERSION}_Linux_x86_64.zip" -o "/tmp/apigeecli_${APIGEECLI_VERSION}_Linux_x86_64.zip"
+          curl -sSLf "https://github.com/apigee/apigeecli/releases/download/${APIGEECLI_VERSION}/checksums.txt" -o /tmp/apigeecli-checksums.txt
+          (cd /tmp && sha256sum --ignore-missing -c apigeecli-checksums.txt)
+          unzip -qo "/tmp/apigeecli_${APIGEECLI_VERSION}_Linux_x86_64.zip" -d /tmp/apigeecli
+          sudo install -m 0755 /tmp/apigeecli/apigeecli /usr/local/bin/apigeecli
+          apigeecli --version
+
+      - name: Import once, deploy to dev, and prune old revisions
+        id: deploy
+        env:
+          CHANGED: ${{ needs.detect-and-validate.outputs.changed_proxies }}
+          ORG: ${{ vars.APIGEE_ORG_NONPROD }}
+        run: |
+          set -euo pipefail
+          TOKEN="$(gcloud auth print-access-token)"
+          REV_MAP=""
+          for proxy in $CHANGED; do
+            REV="$(apigeecli apis create bundle -o "$ORG" -t "$TOKEN" -n "$proxy" -p "proxies/$proxy/apiproxy" | jq -r '.revision')"
+            apigeecli apis deploy -o "$ORG" -e dev -t "$TOKEN" -n "$proxy" -v "$REV" --ovr --wait
+            REV_MAP="${REV_MAP}${proxy}:${REV} "
+          done
+          echo "revisions=$(echo "$REV_MAP" | xargs)" >> "$GITHUB_OUTPUT"
+          # Prune undeployed revisions beyond RETENTION_REVISIONS (keep well below 250 cap).
+          for proxy in $CHANGED; do
+            DEPLOYED="$(apigeecli apis listdeploy -o "$ORG" -t "$TOKEN" -n "$proxy" | jq -r '.deployments[]?.revision' | sort -u)"
+            ALL_REVS="$(apigeecli apis get -o "$ORG" -t "$TOKEN" -n "$proxy" | jq -r '.revision[]' | sort -rn)"
+            COUNT=0
+            for r in $ALL_REVS; do
+              COUNT=$((COUNT + 1))
+              if [ "$COUNT" -le "$RETENTION_REVISIONS" ]; then
+                continue
+              fi
+              if printf '%s\n' "$DEPLOYED" | grep -qx "$r"; then
+                continue
+              fi
+              apigeecli apis delete -o "$ORG" -t "$TOKEN" -n "$proxy" -v "$r"
+            done
+          done
+
+      - name: Run contract tests
+        run: |
+          if [ -x tests/smoke.sh ]; then
+            ./tests/smoke.sh dev
+          else
+            echo "Add executable tests/smoke.sh before production rollout."
+          fi
+
+  promote-stage:
+    name: Promote Exact Revision to stage
+    needs: deploy-dev
+    runs-on: ubuntu-latest
+    environment: stage
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Authenticate via WIF
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Deploy tested revisions to stage
+        env:
+          REVISIONS: ${{ needs.deploy-dev.outputs.revisions }}
+          ORG: ${{ vars.APIGEE_ORG_NONPROD }}
+        run: |
+          set -euo pipefail
+          for pair in $REVISIONS; do
+            proxy="${pair%%:*}"
+            rev="${pair##*:}"
+            gcloud apigee apis deploy "$rev" --api="$proxy" --environment=stage --organization="$ORG" --override
+          done
+
+  promote-prod:
+    name: Promote to prod and Sync API hub
+    needs: [detect-and-validate, promote-stage]
+    runs-on: ubuntu-latest
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Authenticate via WIF
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Import and deploy to prod
+        env:
+          CHANGED: ${{ needs.detect-and-validate.outputs.changed_proxies }}
+          ORG: ${{ vars.APIGEE_ORG_PROD }}
+        run: |
+          set -euo pipefail
+          curl -sSLf "https://github.com/apigee/apigeecli/releases/download/${APIGEECLI_VERSION}/apigeecli_${APIGEECLI_VERSION}_Linux_x86_64.zip" -o "/tmp/apigeecli_${APIGEECLI_VERSION}_Linux_x86_64.zip"
+          curl -sSLf "https://github.com/apigee/apigeecli/releases/download/${APIGEECLI_VERSION}/checksums.txt" -o /tmp/apigeecli-checksums.txt
+          (cd /tmp && sha256sum --ignore-missing -c apigeecli-checksums.txt)
+          unzip -qo "/tmp/apigeecli_${APIGEECLI_VERSION}_Linux_x86_64.zip" -d /tmp/apigeecli
+          sudo install -m 0755 /tmp/apigeecli/apigeecli /usr/local/bin/apigeecli
+          TOKEN="$(gcloud auth print-access-token)"
+          for proxy in $CHANGED; do
+            REV="$(apigeecli apis create bundle -o "$ORG" -t "$TOKEN" -n "$proxy" -p "proxies/$proxy/apiproxy" | jq -r '.revision')"
+            apigeecli apis deploy -o "$ORG" -e prod -t "$TOKEN" -n "$proxy" -v "$REV" --ovr --wait
+          done
+
+      - name: Sync API specs to API hub
+        if: vars.APIHUB_PROJECT != '' && vars.APIHUB_LOCATION != ''
+        env:
+          HUB_PROJECT: ${{ vars.APIHUB_PROJECT }}
+          HUB_LOCATION: ${{ vars.APIHUB_LOCATION }}
+        run: |
+          echo "Syncing changed specs in specs/ to API hub (${HUB_PROJECT}/${HUB_LOCATION}) via gcloud apihub / apigeecli apihub."
+          # Example: gcloud apihub apis specs update ... --project="$HUB_PROJECT" --location="$HUB_LOCATION"

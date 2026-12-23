@@ -1,0 +1,13 @@
+{
+  "name": "orders-backend",
+  "host": "orders.internal.example.com",
+  "port": 443,
+  "isEnabled": true,
+  "protocol": "HTTP",
+  "sSLInfo": {
+    "enabled": true,
+    "enforce": true,
+    "trustStore": "ref://backend-truststore-ref",
+    "ignoreValidationErrors": false
+  }
+}

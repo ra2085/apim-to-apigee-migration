@@ -148,6 +148,12 @@ func IsForbidden(err error) bool {
 	return errors.As(err, &se) && se.StatusCode == http.StatusForbidden
 }
 
+// IsConflict reports whether err is an HTTP 409 response.
+func IsConflict(err error) bool {
+	var se *HTTPStatusError
+	return errors.As(err, &se) && se.StatusCode == http.StatusConflict
+}
+
 // Client is a minimal HTTP client that disables redirects and retries 429/503.
 type Client struct {
 	HTTP         *http.Client
@@ -238,6 +244,13 @@ func (c *Client) DoJSON(ctx context.Context, method, rawURL string, body any, ou
 // DoRaw fetches raw bytes from rawURL. Set withAuth=false for pre-signed SAS URLs.
 func (c *Client) DoRaw(ctx context.Context, method, rawURL string, withAuth bool) ([]byte, error) {
 	return c.do(ctx, method, rawURL, "", nil, withAuth)
+}
+
+// DoWithContentType sends an authenticated request with an explicit Content-Type
+// (including empty-body requests such as POST .../keys/{key}?action=revoke with
+// application/octet-stream).
+func (c *Client) DoWithContentType(ctx context.Context, method, rawURL, contentType string, payload []byte) ([]byte, error) {
+	return c.do(ctx, method, rawURL, contentType, payload, true)
 }
 
 // DoMultipartFile uploads a single file field as multipart/form-data.

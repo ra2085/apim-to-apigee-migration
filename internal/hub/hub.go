@@ -12,8 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package hub registers extracted Azure APIM inventories in Apigee API hub
-// using a custom USER_OWNED plugin and POST :collectApiData (Path B).
+// Package hub registers extracted Azure APIM inventories in Apigee API hub.
+// Path B creates a custom USER_OWNED plugin and pushes APIs via POST :collectApiData.
+// Path A detection checks for an existing system-azure-apim plugin instance matching
+// the same Azure APIM service and falls back to --enrich-only (PATCHing API-scoped
+// migration-* custom attributes only).
 package hub
 
 import (
@@ -33,6 +36,8 @@ import (
 const (
 	// DefaultPluginID is the custom USER_OWNED plugin identifier (must not start with "system").
 	DefaultPluginID = "apim2apigee"
+	// SystemAzureAPIMPluginID is the built-in API hub plugin for Azure APIM (Path A).
+	SystemAzureAPIMPluginID = "system-azure-apim"
 	// DefaultActionID is the action configured on the custom plugin.
 	DefaultActionID = "sync-metadata"
 	// MaxRawSpecBytes leaves headroom for ~33% base64 expansion against API hub's 10 MB spec/message limit.
@@ -41,23 +46,30 @@ const (
 
 // SyncConfig controls API hub registration.
 type SyncConfig struct {
-	Endpoint         string
-	Project          string
-	Location         string
-	PluginID         string
-	PluginInstanceID string
-	InventoryDir     string
-	DryRun           bool
+	Endpoint               string
+	Project                string
+	Location               string
+	PluginID               string
+	PluginInstanceID       string
+	InventoryDir           string
+	TenantID               string // Optional Azure Entra tenant ID for Path A instance matching.
+	EnrichOnly             bool   // Only PATCH API-scoped migration-* attributes on existing APIs.
+	DisableSystemDetection bool   // Skip ListPluginInstances check for system-azure-apim.
+	DryRun                 bool
 }
 
 // SyncResult summarizes a hub sync run.
 type SyncResult struct {
-	PluginName         string   `json:"pluginName"`
-	PluginInstanceName string   `json:"pluginInstanceName"`
-	APIsSynced         int      `json:"apisSynced"`
-	SpecsSkipped       int      `json:"specsSkipped"`
-	DryRun             bool     `json:"dryRun"`
-	Warnings           []string `json:"warnings,omitempty"`
+	Mode                   string   `json:"mode"` // "collect" (Path B) or "enrich-only" (Path A)
+	PluginName             string   `json:"pluginName,omitempty"`
+	PluginInstanceName     string   `json:"pluginInstanceName,omitempty"`
+	DetectedSystemInstance string   `json:"detectedSystemInstance,omitempty"`
+	APIsSynced             int      `json:"apisSynced"`
+	APIsEnriched           int      `json:"apisEnriched"`
+	APIsUnmatched          int      `json:"apisUnmatched,omitempty"`
+	SpecsSkipped           int      `json:"specsSkipped"`
+	DryRun                 bool     `json:"dryRun"`
+	Warnings               []string `json:"warnings,omitempty"`
 }
 
 type operation struct {
@@ -67,6 +79,23 @@ type operation struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
+}
+
+type configVariable struct {
+	StringValue string `json:"stringValue,omitempty"`
+}
+
+type pluginInstance struct {
+	Name             string                    `json:"name"`
+	DisplayName      string                    `json:"displayName,omitempty"`
+	State            string                    `json:"state,omitempty"`
+	AdditionalConfig map[string]configVariable `json:"additionalConfig,omitempty"`
+}
+
+type apiResource struct {
+	Name        string         `json:"name"`
+	DisplayName string         `json:"displayName"`
+	Attributes  map[string]any `json:"attributes,omitempty"`
 }
 
 var migrationAttributes = []struct {
@@ -81,8 +110,11 @@ var migrationAttributes = []struct {
 	{"source-gateway", "Source Gateway", "Source API gateway platform."},
 }
 
-// Sync ensures the custom USER_OWNED plugin, instance, and API-scoped migration
-// attributes exist, then pushes 1 APIMetadata per :collectApiData call.
+// Sync registers or enriches an extracted Azure APIM inventory in API hub.
+// When an existing system-azure-apim plugin instance matches the same Azure
+// service (and detection is enabled), Sync automatically switches to enrich-only
+// mode so it does not create duplicate catalog entries or write to the built-in
+// plugin.
 func Sync(ctx context.Context, client *rest.Client, cfg SyncConfig, inv *model.Inventory, assessment *model.AssessmentReport) (*SyncResult, error) {
 	base, err := rest.NormalizeBaseURL(cfg.Endpoint)
 	if err != nil {
@@ -91,6 +123,44 @@ func Sync(ctx context.Context, client *rest.Client, cfg SyncConfig, inv *model.I
 	if cfg.Project == "" || cfg.Location == "" {
 		return nil, fmt.Errorf("both project and location are required for API hub sync")
 	}
+
+	parent := fmt.Sprintf("projects/%s/locations/%s", cfg.Project, cfg.Location)
+	res := &SyncResult{
+		Mode:   "collect",
+		DryRun: cfg.DryRun,
+	}
+
+	assessByID := map[string]model.APIAssessment{}
+	if assessment != nil {
+		for _, a := range assessment.APIs {
+			assessByID[a.Workspace+"\x00"+a.ID] = a
+		}
+	}
+
+	enrichOnly := cfg.EnrichOnly
+	if !enrichOnly && !cfg.DisableSystemDetection && client != nil && !cfg.DryRun &&
+		inv.Source.SubscriptionID != "" && inv.Source.ResourceGroup != "" && inv.Source.ServiceName != "" {
+		matched, warn := detectSystemAzureAPIMInstance(ctx, client, base, parent, cfg.TenantID, inv.Source)
+		if warn != "" {
+			res.Warnings = append(res.Warnings, warn)
+		}
+		if matched != "" {
+			enrichOnly = true
+			res.DetectedSystemInstance = matched
+			res.Warnings = append(res.Warnings, fmt.Sprintf("Detected existing %s plugin instance %s matching service %q; switching to --enrich-only mode (PATCHing API-scoped migration-* attributes only).", SystemAzureAPIMPluginID, matched, inv.Source.ServiceName))
+		}
+	}
+
+	if enrichOnly {
+		res.Mode = "enrich-only"
+		res.PluginName = fmt.Sprintf("%s/plugins/%s", parent, SystemAzureAPIMPluginID)
+		res.PluginInstanceName = res.DetectedSystemInstance
+		if err := enrichExistingAPIs(ctx, client, base, parent, cfg.DryRun, inv, assessByID, res); err != nil {
+			return nil, err
+		}
+		return res, nil
+	}
+
 	pluginID := cfg.PluginID
 	if pluginID == "" {
 		pluginID = DefaultPluginID
@@ -103,15 +173,10 @@ func Sync(ctx context.Context, client *rest.Client, cfg SyncConfig, inv *model.I
 		instID = sanitizeID("apim-" + inv.Service.Name)
 	}
 
-	parent := fmt.Sprintf("projects/%s/locations/%s", cfg.Project, cfg.Location)
 	pluginName := fmt.Sprintf("%s/plugins/%s", parent, pluginID)
 	instName := fmt.Sprintf("%s/instances/%s", pluginName, instID)
-
-	res := &SyncResult{
-		PluginName:         pluginName,
-		PluginInstanceName: instName,
-		DryRun:             cfg.DryRun,
-	}
+	res.PluginName = pluginName
+	res.PluginInstanceName = instName
 
 	if !cfg.DryRun {
 		if err := ensurePlugin(ctx, client, base, parent, pluginID, pluginName); err != nil {
@@ -122,13 +187,6 @@ func Sync(ctx context.Context, client *rest.Client, cfg SyncConfig, inv *model.I
 		}
 		if err := ensureAttributes(ctx, client, base, parent); err != nil {
 			return nil, err
-		}
-	}
-
-	assessByID := map[string]model.APIAssessment{}
-	if assessment != nil {
-		for _, a := range assessment.APIs {
-			assessByID[a.Workspace+"\x00"+a.ID] = a
 		}
 	}
 
@@ -162,6 +220,201 @@ func Sync(ctx context.Context, client *rest.Client, cfg SyncConfig, inv *model.I
 		res.APIsSynced++
 	}
 	return res, nil
+}
+
+func detectSystemAzureAPIMInstance(ctx context.Context, client *rest.Client, base, parent, tenantID string, src model.SourceInfo) (string, string) {
+	pageToken := ""
+	for page := 0; page < 100; page++ {
+		u := fmt.Sprintf("%s/v1/%s/plugins/%s/instances?pageSize=100", base, parent, SystemAzureAPIMPluginID)
+		if pageToken != "" {
+			u += "&pageToken=" + url.QueryEscape(pageToken)
+		}
+		var resp struct {
+			PluginInstances []pluginInstance `json:"pluginInstances"`
+			NextPageToken   string           `json:"nextPageToken"`
+		}
+		if err := client.DoJSON(ctx, "GET", u, nil, &resp); err != nil {
+			if rest.IsNotFound(err) {
+				return "", ""
+			}
+			if rest.IsForbidden(err) {
+				return "", fmt.Sprintf("Could not list %s plugin instances (HTTP 403); continuing with Path B (pass --enrich-only if a built-in Azure APIM plugin is already managing this service).", SystemAzureAPIMPluginID)
+			}
+			return "", fmt.Sprintf("Could not check existing %s plugin instances (%v); continuing with Path B.", SystemAzureAPIMPluginID, err)
+		}
+		for _, inst := range resp.PluginInstances {
+			if matchesAzureService(inst.AdditionalConfig, tenantID, src) {
+				return inst.Name, ""
+			}
+		}
+		if resp.NextPageToken == "" {
+			break
+		}
+		pageToken = resp.NextPageToken
+	}
+	return "", ""
+}
+
+func matchesAzureService(cfg map[string]configVariable, tenantID string, src model.SourceInfo) bool {
+	if len(cfg) == 0 {
+		return false
+	}
+	lookup := func(keys ...string) string {
+		for _, want := range keys {
+			normWant := normalizeConfigKey(want)
+			for k, v := range cfg {
+				if normalizeConfigKey(k) == normWant && strings.TrimSpace(v.StringValue) != "" {
+					return strings.TrimSpace(v.StringValue)
+				}
+			}
+		}
+		return ""
+	}
+	sub := lookup("subscriptionId", "subscription_id", "azureSubscriptionId")
+	rg := lookup("resourceGroup", "resource_group", "resourceGroupName", "resource_group_name")
+	svc := lookup("serviceName", "service_name", "apimServiceName", "instanceName")
+	if !strings.EqualFold(sub, src.SubscriptionID) ||
+		!strings.EqualFold(rg, src.ResourceGroup) ||
+		!strings.EqualFold(svc, src.ServiceName) {
+		return false
+	}
+	if strings.TrimSpace(tenantID) != "" {
+		instTenant := lookup("tenantId", "tenant_id", "azureTenantId")
+		if instTenant != "" && !strings.EqualFold(instTenant, strings.TrimSpace(tenantID)) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeConfigKey(k string) string {
+	r := strings.NewReplacer("_", "", "-", "", " ", "")
+	return strings.ToLower(r.Replace(k))
+}
+
+func enrichExistingAPIs(ctx context.Context, client *rest.Client, base, parent string, dryRun bool, inv *model.Inventory, assessByID map[string]model.APIAssessment, res *SyncResult) error {
+	if dryRun || client == nil {
+		res.APIsEnriched = len(inv.APIs)
+		res.Warnings = append(res.Warnings, "Dry-run in --enrich-only mode: skipped listing and PATCHing live API hub resources.")
+		return nil
+	}
+	if err := ensureAttributes(ctx, client, base, parent); err != nil {
+		return err
+	}
+	existing, err := listAPIs(ctx, client, base, parent)
+	if err != nil {
+		return fmt.Errorf("list APIs for enrichment: %w", err)
+	}
+
+	sourceAttrKey := parent + "/attributes/migration-source-id"
+	bySourceID := map[string][]apiResource{}
+	byDisplayName := map[string][]apiResource{}
+	for _, a := range existing {
+		if sid := extractFirstStringAttr(a.Attributes, sourceAttrKey); sid != "" {
+			bySourceID[strings.ToLower(sid)] = append(bySourceID[strings.ToLower(sid)], a)
+		}
+		if dn := strings.ToLower(strings.TrimSpace(a.DisplayName)); dn != "" {
+			byDisplayName[dn] = append(byDisplayName[dn], a)
+		}
+	}
+
+	for _, api := range inv.APIs {
+		var matches []apiResource
+		if api.ResourceURI != "" {
+			matches = bySourceID[strings.ToLower(api.ResourceURI)]
+		}
+		if len(matches) == 0 {
+			matches = byDisplayName[strings.ToLower(strings.TrimSpace(api.DisplayName))]
+		}
+		if len(matches) == 0 {
+			res.APIsUnmatched++
+			res.Warnings = append(res.Warnings, fmt.Sprintf("enrich-only: no existing API hub entry matched %q (id=%s); skipped.", api.DisplayName, api.ID))
+			continue
+		}
+		if len(matches) > 1 {
+			res.APIsUnmatched++
+			res.Warnings = append(res.Warnings, fmt.Sprintf("enrich-only: %d existing API hub entries matched %q (id=%s); skipped to avoid ambiguous update.", len(matches), api.DisplayName, api.ID))
+			continue
+		}
+
+		target := matches[0]
+		merged := map[string]any{}
+		for k, v := range target.Attributes {
+			merged[k] = v
+		}
+		aa, hasAssess := assessByID[api.Workspace+"\x00"+api.ID]
+		for k, v := range buildMigrationAttributes(parent, api, aa, hasAssess) {
+			merged[k] = v
+		}
+		body := map[string]any{
+			"name":       target.Name,
+			"attributes": merged,
+		}
+		u := fmt.Sprintf("%s/v1/%s?updateMask=attributes", base, strings.TrimLeft(target.Name, "/"))
+		if err := client.DoJSON(ctx, "PATCH", u, body, nil); err != nil {
+			return fmt.Errorf("patch API %s attributes: %w", target.Name, err)
+		}
+		res.APIsEnriched++
+	}
+	return nil
+}
+
+func listAPIs(ctx context.Context, client *rest.Client, base, parent string) ([]apiResource, error) {
+	var all []apiResource
+	pageToken := ""
+	for page := 0; page < 200; page++ {
+		u := fmt.Sprintf("%s/v1/%s/apis?pageSize=100", base, parent)
+		if pageToken != "" {
+			u += "&pageToken=" + url.QueryEscape(pageToken)
+		}
+		var resp struct {
+			APIs          []apiResource `json:"apis"`
+			NextPageToken string        `json:"nextPageToken"`
+		}
+		if err := client.DoJSON(ctx, "GET", u, nil, &resp); err != nil {
+			return nil, err
+		}
+		all = append(all, resp.APIs...)
+		if resp.NextPageToken == "" {
+			break
+		}
+		pageToken = resp.NextPageToken
+	}
+	return all, nil
+}
+
+func extractFirstStringAttr(attrs map[string]any, key string) string {
+	raw, ok := attrs[key]
+	if !ok || raw == nil {
+		return ""
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return ""
+	}
+	sv, ok := m["stringValues"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	vals, ok := sv["values"].([]any)
+	if !ok || len(vals) == 0 {
+		return ""
+	}
+	s, _ := vals[0].(string)
+	return strings.TrimSpace(s)
+}
+
+func buildMigrationAttributes(parent string, api model.API, aa model.APIAssessment, hasAssess bool) map[string]any {
+	attrs := map[string]any{
+		parent + "/attributes/migration-source-id": stringAttr(api.ResourceURI),
+		parent + "/attributes/migration-status":    stringAttr("discovered"),
+		parent + "/attributes/source-gateway":      stringAttr("azure-apim"),
+	}
+	if hasAssess {
+		attrs[parent+"/attributes/migration-wave"] = stringAttr(fmt.Sprintf("wave-%d", aa.Wave))
+		attrs[parent+"/attributes/migration-tier"] = stringAttr(fmt.Sprintf("tier-%d-%s", aa.Tier, strings.ToLower(aa.TierLabel)))
+	}
+	return attrs
 }
 
 func ensurePlugin(ctx context.Context, client *rest.Client, base, parent, pluginID, pluginName string) error {
@@ -258,15 +511,7 @@ func ensureAttributes(ctx context.Context, client *rest.Client, base, parent str
 
 func buildCollectPayload(parent, instName, ts, invDir string, inv *model.Inventory, api model.API, aa model.APIAssessment, hasAssess bool) (map[string]any, bool, string) {
 	// Leave api.fingerprint empty so API hub derives it consistently from displayName.
-	attrs := map[string]any{
-		parent + "/attributes/migration-source-id": stringAttr(api.ResourceURI),
-		parent + "/attributes/migration-status":    stringAttr("discovered"),
-		parent + "/attributes/source-gateway":      stringAttr("azure-apim"),
-	}
-	if hasAssess {
-		attrs[parent+"/attributes/migration-wave"] = stringAttr(fmt.Sprintf("wave-%d", aa.Wave))
-		attrs[parent+"/attributes/migration-tier"] = stringAttr(fmt.Sprintf("tier-%d-%s", aa.Tier, strings.ToLower(aa.TierLabel)))
-	}
+	attrs := buildMigrationAttributes(parent, api, aa, hasAssess)
 
 	versionDisplay := strings.TrimSpace(api.APIVersion)
 	if versionDisplay == "" {

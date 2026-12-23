@@ -1,0 +1,10 @@
+host_project_id          = "my-shared-vpc-host-project"
+region                   = "us-central1"
+name_prefix              = "apigee-prod"
+host_network_self_link   = "projects/my-shared-vpc-host-project/global/networks/apigee-shared-vpc"
+psc_neg_subnet_self_link = "projects/my-shared-vpc-host-project/regions/us-central1/subnetworks/apigee-psc-neg-us-central1"
+apigee_service_attachment = "projects/REPLACE_APIGEE_TENANT_TP/regions/us-central1/serviceAttachments/apigee-us-central1-REPLACE"
+external_hostnames       = ["api.example.com"]
+backend_timeout_sec      = 75
+enable_cloud_armor       = true
+enable_internal_lb       = false

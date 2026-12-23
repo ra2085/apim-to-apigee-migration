@@ -8,5 +8,6 @@ description = "Planted synthetic fake credentials used solely to test secret red
 paths = [
   '''fixtures/01-standard-rest/apis/orders-api/policy\.xml$''',
   '''internal/extract/extract_test\.go$''',
+  '''internal/secrets/secrets_test\.go$''',
   '''internal/validate/validate_test\.go$''',
 ]

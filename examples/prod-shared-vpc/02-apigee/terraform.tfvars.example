@@ -1,0 +1,10 @@
+apigee_project_id  = "my-apigee-prod-project"
+apihub_project_id  = "my-apihub-prod-project"
+host_project_id    = "my-shared-vpc-host-project"
+host_network_id    = "projects/my-shared-vpc-host-project/global/networks/apigee-shared-vpc"
+region             = "us-central1"
+billing_type       = "PAYG"
+environment_type   = "COMPREHENSIVE"
+external_hostnames = ["api.example.com"]
+internal_hostnames = ["api.internal.example.com"]
+enable_nat         = true

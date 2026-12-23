@@ -118,8 +118,15 @@ jobs:
       - name: Check Terraform formatting
         run: terraform fmt -check -recursive examples/
 
-      - name: Validate poc-quickstart
-        working-directory: examples/poc-quickstart
+      - name: Validate Terraform examples
         run: |
-          terraform init -backend=false -input=false
-          terraform validate
+          for dir in \
+            examples/poc-quickstart \
+            examples/prod-shared-vpc/01-host-base \
+            examples/prod-shared-vpc/02-apigee \
+            examples/prod-shared-vpc/03-host-ingress
+          do
+            echo "=== Validating $dir ==="
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+          done

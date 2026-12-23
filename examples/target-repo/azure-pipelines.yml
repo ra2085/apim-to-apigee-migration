@@ -1,0 +1,155 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Azure DevOps Day-2 starter pipeline using Workload Identity Federation (WIF).
+# Requires an Azure Resource Manager service connection configured with
+# Workload Identity Federation. Organizations without an Azure subscription
+# must use a non-ARM OIDC token exchange (e.g., System.OidcRequestUri).
+
+trigger:
+  branches:
+    include:
+      - main
+
+pr:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  APIGEECLI_VERSION: v2.17.0
+  RETENTION_REVISIONS: 20
+  # Define in Azure DevOps variable groups (no secrets):
+  # AZURE_WIF_SERVICE_CONNECTION
+  # GCP_WIF_PROVIDER
+  # GCP_SERVICE_ACCOUNT
+  # APIGEE_ORG_NONPROD
+  # APIGEE_ORG_PROD
+  # APIHUB_PROJECT
+  # APIHUB_LOCATION
+
+stages:
+  - stage: Validate
+    displayName: Detect Changes and Validate
+    jobs:
+      - job: Lint
+        steps:
+          - checkout: self
+            fetchDepth: 0
+          - bash: |
+              set -euo pipefail
+              CHANGED="$(git diff --name-only HEAD~1 HEAD -- 'proxies/**' 2>/dev/null || git ls-files 'proxies/**')"
+              PROXIES="$(printf '%s\n' "$CHANGED" | awk -F/ 'NF>=2 && $1=="proxies" {print $2}' | sort -u | tr '\n' ' ' | xargs)"
+              for proxy in $PROXIES; do
+                if [ ! -d "proxies/$proxy/apiproxy" ]; then
+                  echo "Missing proxies/$proxy/apiproxy"
+                  exit 1
+                fi
+              done
+              echo "##vso[task.setvariable variable=PROXIES;isOutput=true]$PROXIES"
+              echo "Changed proxies: ${PROXIES:-none}"
+            name: detect
+
+  - stage: DeployDev
+    displayName: Deploy to dev
+    dependsOn: Validate
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    variables:
+      PROXIES: $[ stageDependencies.Validate.Lint.outputs['detect.PROXIES'] ]
+    jobs:
+      - deployment: Dev
+        environment: dev
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: AzureCLI@2
+                  displayName: Authenticate to GCP via WIF and deploy dev
+                  inputs:
+                    azureSubscription: $(AZURE_WIF_SERVICE_CONNECTION)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      if [ -z "${PROXIES:-}" ]; then
+                        echo "No proxy changes detected."
+                        exit 0
+                      fi
+                      if [ -z "${idToken:-}" ]; then
+                        echo "ERROR: idToken missing; verify service connection uses Workload Identity Federation."
+                        exit 1
+                      fi
+
+                      # Guard against Google Cloud WIF's 127-byte google.subject limit.
+                      # Use a short Azure DevOps service-connection name rather than truncating.
+                      SUB_CLAIM="$(python3 -c 'import base64,json,os; p=os.environ["idToken"].split(".")[1]; p+="="*(-len(p)%4); print(json.loads(base64.urlsafe_b64decode(p)).get("sub",""))')"
+                      SUB_LEN="${#SUB_CLAIM}"
+                      if [ "$SUB_LEN" -gt 127 ]; then
+                        echo "ERROR: OIDC sub claim is ${SUB_LEN} bytes (exceeds GCP WIF 127-byte google.subject limit). Shorten the Azure DevOps project/service-connection name instead of truncating."
+                        exit 1
+                      fi
+
+                      printf '%s' "$idToken" > /tmp/ado-oidc-token
+                      gcloud iam workload-identity-pools create-cred-config \
+                        "$(GCP_WIF_PROVIDER)" \
+                        --service-account="$(GCP_SERVICE_ACCOUNT)" \
+                        --service-account-token-lifetime-seconds=900 \
+                        --credential-source-file=/tmp/ado-oidc-token \
+                        --credential-source-type=text \
+                        --output-file=/tmp/gcp-wif-cred.json
+                      gcloud auth login --cred-file=/tmp/gcp-wif-cred.json --quiet
+                      TOKEN="$(gcloud auth print-access-token)"
+
+                      curl -sSLf "https://github.com/apigee/apigeecli/releases/download/${APIGEECLI_VERSION}/apigeecli_${APIGEECLI_VERSION}_Linux_x86_64.zip" -o "/tmp/apigeecli_${APIGEECLI_VERSION}_Linux_x86_64.zip"
+                      curl -sSLf "https://github.com/apigee/apigeecli/releases/download/${APIGEECLI_VERSION}/checksums.txt" -o /tmp/apigeecli-checksums.txt
+                      (cd /tmp && sha256sum --ignore-missing -c apigeecli-checksums.txt)
+                      unzip -qo "/tmp/apigeecli_${APIGEECLI_VERSION}_Linux_x86_64.zip" -d /tmp/apigeecli
+                      sudo install -m 0755 /tmp/apigeecli/apigeecli /usr/local/bin/apigeecli
+
+                      for proxy in $PROXIES; do
+                        REV="$(apigeecli apis create bundle -o "$(APIGEE_ORG_NONPROD)" -t "$TOKEN" -n "$proxy" -p "proxies/$proxy/apiproxy" | jq -r '.revision')"
+                        apigeecli apis deploy -o "$(APIGEE_ORG_NONPROD)" -e dev -t "$TOKEN" -n "$proxy" -v "$REV" --ovr --wait
+                      done
+                      rm -f /tmp/ado-oidc-token /tmp/gcp-wif-cred.json
+                  env:
+                    PROXIES: $(PROXIES)
+
+  - stage: PromoteStage
+    displayName: Promote to stage
+    dependsOn: DeployDev
+    jobs:
+      - deployment: Stage
+        environment: stage
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - bash: echo "Configure stage approval check on the 'stage' environment and deploy the exact tested revision from DeployDev."
+
+  - stage: PromoteProd
+    displayName: Promote to prod and Sync API hub
+    dependsOn: PromoteStage
+    jobs:
+      - deployment: Prod
+        environment: prod
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - bash: echo "Configure prod approval check on the 'prod' environment, deploy the exact tested revision, prune undeployed revisions below 250, and sync specs to API hub."

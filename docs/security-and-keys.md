@@ -3,7 +3,7 @@
 ## Two-Step Secret Separation
 
 1. **Metadata export (`extract`, Phase 1A):** Read-only metadata identity (no `:listSecrets` or `:listValue`). Runs structural AST redaction over sensitive policy attributes/elements (`authentication-basic`, `Authorization`, `*key*`, `*secret*`, `*token*`, `*password*`, `*sas*`, `*sig*`, `cookie`, JWT signing keys, backend credentials) plus a residual regex guard, strips OpenAPI JSON `example`/`examples`, and omits user emails/names. Pair with external `gitleaks` in CI.
-2. **Direct secret transfer (`secrets-sync`, Phase 1B):** Runs in an isolated ephemeral runner with short-lived OIDC/WIF credentials (zero static keys, zero Git access, zero LLM access, zero plaintext disk writes, zero CLI flag credentials). Streams secrets directly over HTTPS into Apigee REST / Secret Manager / Certificate Manager.
+2. **Direct secret transfer (`secrets-sync`):** Runs in an isolated ephemeral runner with short-lived OIDC/WIF credentials (zero static keys, zero Git access, zero LLM access, zero plaintext disk writes, zero CLI flag credentials). Streams secret named values, developers, and subscription keys directly over HTTPS into Apigee REST. (Key Vault-backed secrets and certificate/keystore sync are deferred to Phase 2.)
 
 ## Four Isolated, Time-Bounded (JIT) Identities
 
@@ -49,8 +49,8 @@ gcloud projects get-iam-policy YOUR_APIGEE_PROJECT \
 
 | Mode | Upfront Client Change | Raw `K` in `_Required` (400d) | Extra Proxy Complexity | Target Use |
 | :--- | :--- | :--- | :--- | :--- |
-| **`preserve`** *(Phase 1B; keeps `K_new` for optional dual-key rotation; optional `--single-key`; requires `--ack-audit-log-exposure`)* | None | Yes (create, bind, delete) | None | POC (synthetic/test keys only) and prod where upfront client changes are rejected (retire `K` on your schedule so the 400-day log only holds dead keys). |
-| **`rotate-pre`** *(Phase 1B)* | Required | No | None | Preferred when upfront client change is feasible; **mandatory** for `master`, leaked, and colliding keys. |
+| **`preserve`** *(keeps `K_new` for optional dual-key rotation; optional `--single-key`; requires `--ack-audit-log-exposure`)* | None | Yes (create, bind, delete) | None | POC (synthetic/test keys only) and prod where upfront client changes are rejected (retire `K` on your schedule so the 400-day log only holds dead keys). |
+| **`rotate-pre`** | Required | No | None | Preferred when upfront client change is feasible; **mandatory** for `master`, leaked, and colliding keys. |
 | **`preserve-hashed`** *(Phase 2 reference pattern)* | None | No (only `h1_<64-hex>`) | High | Opt-in SharedFlow for regulated orgs banning raw keys in logs. Stores `h1_<64-hex>` via `hmacSha256(private.pepper,private.raw_key,'utf-8','hex')` with a `key_format=hmac-sha256-v1` replay guard so reading the hash from logs cannot authenticate as a raw key. Back up `pepper` in Secret Manager. |
 
 ### Special-Case Keys & Runtime Secrets
