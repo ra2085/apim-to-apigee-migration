@@ -3,6 +3,7 @@
 .env
 .env.*
 secrets/
+!/internal/secrets/
 *.pem
 *.pfx
 *.p12
