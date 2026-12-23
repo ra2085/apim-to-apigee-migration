@@ -118,7 +118,7 @@ resource "google_apihub_runtime_project_attachment" "apigee" {
   project                       = var.apihub_project_id
   location                      = var.region
   runtime_project_attachment_id = var.project_id
-  gcp_project                   = "projects/${var.project_id}"
+  runtime_project               = "projects/${var.project_id}"
 
   depends_on = [
     module.apigee,
